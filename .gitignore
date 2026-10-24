@@ -1,0 +1,10 @@
+.env
+.locker/
+logs/
+simulated_tickets/
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+*.egg-info/
+# cache/llm/ is deliberately committed (replay mode)
