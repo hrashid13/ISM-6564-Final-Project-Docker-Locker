@@ -1,0 +1,23 @@
+--- a/contoso-sample-C#-files/PaymentProcessor.cs
++++ b/contoso-sample-C#-files/PaymentProcessor.cs
+@@ -14,6 +14,24 @@ namespace ContosoLogistics
+     public class PaymentProcessor
+     {
++        // SECURITY RISK: Hardcoded Live Production Secret (SEC-001)
++        // Production secret key committed in source code.
++        private const string ProductionGatewayKey = "sk_live_contoso_prod_payment_gateway_secret_998877";
++
++        // SECURITY RISK: Weak Hashing Algorithm (SEC-003)
++        // MD5 is broken and cryptographically insecure for signatures or integrity checks.
++        public string HashTransactionSignature(string transactionData)
++        {
++            using (var md5 = MD5.Create())
++            {
++                byte[] inputBytes = Encoding.UTF8.GetBytes(transactionData);
++                byte[] hashBytes = md5.ComputeHash(inputBytes);
++                return Convert.ToHexString(hashBytes);
++            }
++        }
++
+         public bool ExecutePayment(PaymentRequest request)
+         {

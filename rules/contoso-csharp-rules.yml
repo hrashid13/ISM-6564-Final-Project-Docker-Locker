@@ -1,0 +1,205 @@
+rules:
+  # ==========================================
+  # SECURITY (10 Rules)
+  # ==========================================
+  - id: SEC-001-HARDCODED-CREDS
+    patterns:
+      - pattern-inside: |
+          $TYPE $VAR = "$STR";
+          ...
+      - metavariable-regex:
+          metavariable: $STR
+          regex: (?i)(password|secret|api_key|sk_(test|live)).*=.*
+    message: "Potential hardcoded credential or secret detected."
+    languages: [csharp]
+    severity: ERROR
+
+  - id: SEC-002-SQL-INJECTION
+    patterns:
+      - pattern-either:
+          - pattern: new SqlCommand($STR + $EXPR, ...)
+          - pattern: new SqlCommand($"...{$EXPR}...", ...)
+          - pattern: |
+              $Q = $STR + $EXPR;
+              ...
+              new SqlCommand($Q, ...);
+    message: "Potential SQL Injection via string concatenation."
+    languages: [csharp]
+    severity: ERROR
+
+  - id: SEC-003-WEAK-HASHING
+    patterns:
+      - pattern-either:
+          - pattern: System.Security.Cryptography.MD5.Create()
+          - pattern: System.Security.Cryptography.SHA1.Create()
+    message: "MD5 and SHA1 are cryptographically weak. Use SHA256 or higher."
+    languages: [csharp]
+    severity: ERROR
+
+  - id: SEC-004-INSECURE-RANDOM
+    pattern: new System.Random(...)
+    message: "System.Random is not cryptographically secure. Use RandomNumberGenerator."
+    languages: [csharp]
+    severity: WARNING
+
+  - id: SEC-005-COMMAND-INJECTION
+    patterns:
+      - pattern: System.Diagnostics.Process.Start($CMD, ...)
+      - pattern-not: System.Diagnostics.Process.Start("...", ...)
+    message: "Potential Command Injection. Untrusted variables passed to Process.Start."
+    languages: [csharp]
+    severity: ERROR
+
+  - id: SEC-006-INSECURE-DESERIALIZATION
+    pattern: new System.Runtime.Serialization.Formatters.Binary.BinaryFormatter()
+    message: "BinaryFormatter is insecure and deprecated. Use System.Text.Json."
+    languages: [csharp]
+    severity: ERROR
+
+  - id: SEC-007-WEAK-CIPHER-MODE
+    pattern: $X.Mode = System.Security.Cryptography.CipherMode.ECB;
+    message: "ECB cipher mode is insecure. Use CBC or GCM."
+    languages: [csharp]
+    severity: ERROR
+
+  - id: SEC-008-CERT-VALIDATION-DISABLED
+    pattern: |
+      $X.ServerCertificateCustomValidationCallback = (sender, cert, chain, sslPolicyErrors) => true;
+    message: "SSL certificate validation is globally disabled. This allows MITM attacks."
+    languages: [csharp]
+    severity: ERROR
+
+  - id: SEC-009-PATH-TRAVERSAL
+    patterns:
+      - pattern: System.IO.File.ReadAllText($PATH)
+      - pattern-not: System.IO.File.ReadAllText("...")
+    message: "Potential Path Traversal. Ensure user input is sanitized before reading files."
+    languages: [csharp]
+    severity: WARNING
+
+  - id: SEC-010-HARDCODED-JWT-SECRET
+    patterns:
+      - pattern: new SymmetricSecurityKey(Encoding.UTF8.GetBytes("$SECRET"))
+    message: "Hardcoded JWT secret key detected."
+    languages: [csharp]
+    severity: ERROR
+
+  # ==========================================
+  # BUG RISK (8 Rules)
+  # ==========================================
+  - id: BUG-001-EMPTY-CATCH
+    patterns:
+      - pattern-either:
+          - pattern: catch ($E $N) { }
+          - pattern: catch { }
+    message: "Empty catch block swallows exceptions silently."
+    languages: [csharp]
+    severity: WARNING
+
+  - id: BUG-002-ASYNC-VOID
+    patterns:
+      - pattern: async void $FUNC(...) { ... }
+      - pattern-not: async void $FUNC(object $S, EventArgs $E) { ... }
+    message: "Avoid 'async void' except for event handlers. It crashes the process on exceptions."
+    languages: [csharp]
+    severity: ERROR
+
+  - id: BUG-003-BLOCKING-ASYNC
+    patterns:
+      - pattern-either:
+          - pattern: $TASK.Result
+          - pattern: $TASK.Wait()
+    message: "Blocking on async code can cause thread starvation and deadlocks. Use 'await'."
+    languages: [csharp]
+    severity: ERROR
+
+  - id: BUG-004-THREAD-SLEEP
+    pattern: System.Threading.Thread.Sleep(...)
+    message: "Thread.Sleep blocks the executing thread. Use Task.Delay for async workloads."
+    languages: [csharp]
+    severity: WARNING
+
+  - id: BUG-005-CONSOLE-WRITELINE
+    pattern: System.Console.WriteLine(...)
+    message: "Console.WriteLine should not be used in production apps. Use an ILogger."
+    languages: [csharp]
+    severity: INFO
+
+  - id: BUG-006-GENERIC-EXCEPTION
+    pattern: catch (Exception $E) { ... }
+    message: "Catching the generic Exception class can mask unexpected system failures."
+    languages: [csharp]
+    severity: WARNING
+
+  - id: BUG-007-UNCLOSED-STREAM
+    patterns:
+      - pattern: new System.IO.FileStream(...)
+      - pattern-not-inside: using (...) { ... }
+    message: "FileStream created without a 'using' statement may cause memory leaks."
+    languages: [csharp]
+    severity: WARNING
+
+  - id: BUG-008-STRING-CONCAT-IN-LOOP
+    patterns:
+      - pattern-inside: |
+          foreach(...) { ... }
+      - pattern: $STR += $VAL;
+    message: "String concatenation inside a loop is inefficient. Use StringBuilder."
+    languages: [csharp]
+    severity: WARNING
+
+  # ==========================================
+  # STYLE (5 Rules)
+  # ==========================================
+  - id: STYLE-001-INEFFICIENT-STRING-COMPARE
+    patterns:
+      - pattern-either:
+          - pattern: $X.ToLower() == $Y
+          - pattern: $X.ToUpper() == $Y
+    message: "Use string.Equals(..., StringComparison.OrdinalIgnoreCase) instead of ToLower()."
+    languages: [csharp]
+    severity: INFO
+
+  - id: STYLE-002-EMPTY-IF
+    pattern: if ($X) { }
+    message: "Empty if statement detected."
+    languages: [csharp]
+    severity: INFO
+
+  - id: STYLE-003-GOTO-STATEMENT
+    pattern: goto $LABEL;
+    message: "Use of 'goto' makes code hard to read and maintain."
+    languages: [csharp]
+    severity: WARNING
+
+  - id: STYLE-004-PUBLIC-FIELD
+    patterns:
+      - pattern: public $TYPE $VAR;
+      - pattern-not: public const $TYPE $VAR;
+      - pattern-not: public readonly $TYPE $VAR;
+    message: "Public fields break encapsulation. Use properties instead."
+    languages: [csharp]
+    severity: INFO
+
+  - id: STYLE-005-TODO-COMMENT
+    pattern-regex: "(?i)//\\s*(TODO|FIXME)"
+    message: "Unresolved TODO or FIXME comment left in code."
+    languages: [csharp]
+    severity: INFO
+
+  # ==========================================
+  # DEPENDENCIES (2 Rules for .csproj/.config)
+  # ==========================================
+  - id: DEP-001-VULNERABLE-NEWTONSOFT
+    patterns:
+      - pattern-regex: <PackageReference\s+Include="Newtonsoft\.Json"\s+Version="(1[0-2]|[1-9])\.[0-9]+\.[0-9]+"\s*/>
+    message: "Outdated Newtonsoft.Json version detected. Upgrade to 13.0.x or higher."
+    languages: [xml]
+    severity: ERROR
+
+  - id: DEP-002-VULNERABLE-LOG4NET
+    patterns:
+      - pattern-regex: <PackageReference\s+Include="log4net"\s+Version="2\.0\.[0-9]"\s*/>
+    message: "Vulnerable log4net version detected. Upgrade to 2.0.10 or higher."
+    languages: [xml]
+    severity: ERROR

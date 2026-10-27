@@ -1,0 +1,180 @@
+{
+  "errors": [],
+  "paths": {
+    "scanned": [
+      "contoso-sample-C#-files/OrderService.cs",
+      "contoso-sample-C#-files/OrderServiceTests.cs",
+      "contoso-sample-C#-files/PaymentProcessor.cs",
+      "contoso-sample-C#-files/PaymentProcessorTests.cs",
+      "contoso-sample-C#-files/ShipmentTracker.cs",
+      "contoso-sample-C#-files/UserRepository.cs"
+    ]
+  },
+  "results": [
+    {
+      "check_id": "SEC-002-SQL-INJECTION",
+      "path": "contoso-sample-C#-files/UserRepository.cs",
+      "start": { "line": 11, "col": 13 },
+      "end": { "line": 11, "col": 75 },
+      "extra": {
+        "message": "Potential SQL Injection via string concatenation.",
+        "severity": "ERROR",
+        "lines": "            string query = \"DELETE FROM Users WHERE UserId = '\" + userId + \"'\";"
+      }
+    },
+    {
+      "check_id": "SEC-002-SQL-INJECTION",
+      "path": "contoso-sample-C#-files/UserRepository.cs",
+      "start": { "line": 24, "col": 13 },
+      "end": { "line": 24, "col": 99 },
+      "extra": {
+        "message": "Potential SQL Injection via string concatenation.",
+        "severity": "ERROR",
+        "lines": "            string query = $\"CREATE TABLE AuditLogs_{tableSuffix} (Id INT PRIMARY KEY, Action NVARCHAR(MAX))\";"
+      }
+    },
+    {
+      "check_id": "STYLE-001-INEFFICIENT-STRING-COMPARE",
+      "path": "contoso-sample-C#-files/ShipmentTracker.cs",
+      "start": { "line": 11, "col": 13 },
+      "end": { "line": 11, "col": 69 },
+      "extra": {
+        "message": "Use string.Equals(..., StringComparison.OrdinalIgnoreCase) instead of ToLower().",
+        "severity": "INFO",
+        "lines": "            if (currentStatus != null && currentStatus.ToLower() == \"delivered\")"
+      }
+    },
+    {
+      "check_id": "BUG-001-EMPTY-CATCH",
+      "path": "contoso-sample-C#-files/PaymentProcessorTests.cs",
+      "start": { "line": 16, "col": 13 },
+      "end": { "line": 19, "col": 14 },
+      "extra": {
+        "message": "Empty catch block swallows exceptions silently.",
+        "severity": "WARNING",
+        "lines": "            catch (Exception)\n            {\n            }"
+      }
+    },
+    {
+      "check_id": "SEC-005-COMMAND-INJECTION",
+      "path": "contoso-sample-C#-files/OrderService.cs",
+      "start": { "line": 24, "col": 13 },
+      "end": { "line": 24, "col": 82 },
+      "extra": {
+        "message": "Potential Command Injection. Untrusted variables passed to Process.Start.",
+        "severity": "ERROR",
+        "lines": "            Process.Start(process.StartInfo.FileName, process.StartInfo.Arguments);"
+      }
+    },
+    {
+      "check_id": "BUG-007-UNCLOSED-STREAM",
+      "path": "contoso-sample-C#-files/OrderService.cs",
+      "start": { "line": 30, "col": 13 },
+      "end": { "line": 30, "col": 89 },
+      "extra": {
+        "message": "FileStream created without a 'using' statement may cause memory leaks.",
+        "severity": "WARNING",
+        "lines": "            FileStream stream = new FileStream($\"receipt_{orderId}.txt\", FileMode.OpenOrCreate);"
+      }
+    },
+    {
+      "check_id": "BUG-006-GENERIC-EXCEPTION",
+      "path": "contoso-sample-C#-files/OrderService.cs",
+      "start": { "line": 49, "col": 13 },
+      "end": { "line": 53, "col": 14 },
+      "extra": {
+        "message": "Catching the generic Exception class can mask unexpected system failures.",
+        "severity": "WARNING",
+        "lines": "            catch (Exception)\n            {\n                return false;\n            }"
+      }
+    },
+    {
+      "check_id": "SEC-001-HARDCODED-CREDS",
+      "path": "contoso-sample-C#-files/OrderServiceTests.cs",
+      "start": { "line": 11, "col": 9 },
+      "end": { "line": 11, "col": 86 },
+      "extra": {
+        "message": "Potential hardcoded credential or secret detected.",
+        "severity": "ERROR",
+        "lines": "        private const string MockApiKey = \"sk_test_mock_order_service_api_key_for_testing_12345\";"
+      }
+    },
+    {
+      "check_id": "STYLE-005-TODO-COMMENT",
+      "path": "contoso-sample-C#-files/OrderServiceTests.cs",
+      "start": { "line": 29, "col": 13 },
+      "end": { "line": 29, "col": 84 },
+      "extra": {
+        "message": "Unresolved TODO or FIXME comment left in code.",
+        "severity": "INFO",
+        "lines": "            // TODO: Add edge case test coverage for zero total and negative discounts"
+      }
+    },
+    {
+      "check_id": "SEC-004-INSECURE-RANDOM",
+      "path": "contoso-sample-C#-files/OrderServiceTests.cs",
+      "start": { "line": 38, "col": 13 },
+      "end": { "line": 38, "col": 42 },
+      "extra": {
+        "message": "System.Random is not cryptographically secure. Use RandomNumberGenerator.",
+        "severity": "WARNING",
+        "lines": "            var random = new Random(1337);"
+      }
+    },
+    {
+      "check_id": "SEC-001-HARDCODED-CREDS",
+      "path": "contoso-sample-C#-files/PaymentProcessor.cs",
+      "start": { "line": 20, "col": 9 },
+      "end": { "line": 20, "col": 97 },
+      "extra": {
+        "message": "Potential hardcoded credential or secret detected.",
+        "severity": "ERROR",
+        "lines": "        private const string ProductionGatewayKey = \"sk_live_contoso_prod_payment_gateway_secret_998877\";"
+      }
+    },
+    {
+      "check_id": "SEC-003-WEAK-HASHING",
+      "path": "contoso-sample-C#-files/PaymentProcessor.cs",
+      "start": { "line": 26, "col": 20 },
+      "end": { "line": 26, "col": 32 },
+      "extra": {
+        "message": "MD5 and SHA1 are cryptographically weak. Use SHA256 or higher.",
+        "severity": "ERROR",
+        "lines": "            using (var md5 = MD5.Create())"
+      }
+    },
+    {
+      "check_id": "SEC-004-INSECURE-RANDOM",
+      "path": "contoso-sample-C#-files/PaymentProcessor.cs",
+      "start": { "line": 38, "col": 13 },
+      "end": { "line": 38, "col": 38 },
+      "extra": {
+        "message": "System.Random is not cryptographically secure. Use RandomNumberGenerator.",
+        "severity": "WARNING",
+        "lines": "            var random = new Random();"
+      }
+    },
+    {
+      "check_id": "STYLE-002-EMPTY-IF",
+      "path": "contoso-sample-C#-files/PaymentProcessor.cs",
+      "start": { "line": 46, "col": 13 },
+      "end": { "line": 48, "col": 14 },
+      "extra": {
+        "message": "Empty if statement detected.",
+        "severity": "INFO",
+        "lines": "            if (request.Amount <= 0)\n            {\n            }"
+      }
+    },
+    {
+      "check_id": "BUG-003-BLOCKING-ASYNC",
+      "path": "contoso-sample-C#-files/PaymentProcessor.cs",
+      "start": { "line": 51, "col": 13 },
+      "end": { "line": 51, "col": 40 },
+      "extra": {
+        "message": "Blocking on async code can cause thread starvation and deadlocks. Use 'await'.",
+        "severity": "ERROR",
+        "lines": "            var response = task.Result;"
+      }
+    }
+  ]
+}
