@@ -113,13 +113,13 @@ Owners follow the brief's split; items marked *(new)* come from the gaps above a
 
 **Zachary**
 
-* ☐ Write the Contoso sample C\# files and saved diffs  
-* ☐ Write \~50 policy rules (STYLE / BUG\_RISK / SECURITY) as markdown/YAML  
-* ☐ Write custom Semgrep C\# rules mapped to rule IDs; test them on the samples *(new: test early)*  
-* ☐ Write the backup file of hand-seeded alerts  
-* ☐ Build the Chroma loader and persistent collection  
-* ☐ Build the read MCP server: get\_pr\_diff, run\_semgrep\_scan, query\_policies  
-* ☐ Build Agent 1 (Triage) with untrusted-data tagging and IGNORE records
+* ☑ Write the Contoso sample C\# files and saved diffs  
+* ☑ Write \~50 policy rules (STYLE / BUG\_RISK / SECURITY) as markdown/YAML  
+* ☑ Write custom Semgrep C\# rules mapped to rule IDs; test them on the samples *(new: test early)*  
+* ☑ Write the backup file of hand-seeded alerts  
+* ☑ Build the Chroma loader and persistent collection  
+* ☑ Build the read MCP server: get\_pr\_diff, run\_semgrep\_scan, query\_policies  
+* ☑ Build Agent 1 (Triage) with untrusted-data tagging and IGNORE records
 
 **Hesham**
 
