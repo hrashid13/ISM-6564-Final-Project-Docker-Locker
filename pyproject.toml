@@ -8,6 +8,8 @@ dependencies = [
     "anthropic>=0.40",
     "httpx>=0.27",
     "python-dotenv>=1.0",
+    "mcp>=1.9,<2",            # 2.x renamed FastMCP; the course uses the 1.x API
+    "pyyaml>=6.0",
 ]
 
 [project.optional-dependencies]
