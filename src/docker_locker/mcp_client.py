@@ -160,6 +160,17 @@ class McpStdioBackend:
         return _result_value(fut.result(self.timeout_s))
 
 
+def read_server_env(*, workspace: str | Path, run_id: str, audit_log: str | Path,
+                    chroma_dir: str | Path = "data/chroma") -> dict[str, str]:
+    """Environment for the read server process. No secret: this server only reads."""
+    return {
+        "LOCKER_WORKSPACE": str(workspace),
+        "LOCKER_RUN_ID": run_id,
+        "LOCKER_AUDIT_LOG": str(audit_log),
+        "LOCKER_CHROMA_DIR": str(chroma_dir),
+    }
+
+
 def write_server_env(*, secret: str, run_id: str, audit_log: str | Path,
                      tickets_dir: str | Path = "simulated_tickets",
                      policy_pack: str | Path = "rules/policy_pack.yml",
