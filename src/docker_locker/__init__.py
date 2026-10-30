@@ -1,5 +1,6 @@
 """Docker Locker: guideline-cited ticket drafts from Semgrep alerts."""
 from .agent1_triage import triage_alerts, triage_single_alert
+from .agent2_policy import AGENT2_ALLOWED_TOOLS, PolicyResearcher, make_agent2_tools
 from .audit import AuditLog
 from .chroma_loader import get_chroma_client, load_policy_pack, populate_policy_collection, query_policies
 from .llm_client import LLMClient
@@ -31,4 +32,7 @@ __all__ = [
     "ReadToolsBackend",
     "triage_single_alert",
     "triage_alerts",
+    "PolicyResearcher",
+    "make_agent2_tools",
+    "AGENT2_ALLOWED_TOOLS",
 ]
