@@ -10,7 +10,11 @@ dependencies = [
     "python-dotenv>=1.0",
     "mcp>=1.9,<2",            # 2.x renamed FastMCP; the course uses the 1.x API
     "pyyaml>=6.0",
+    "chromadb>=1.0,<2",       # policy vector store (data/chroma)
 ]
+
+[project.scripts]
+docker-locker = "docker_locker.pipeline:main"
 
 [project.optional-dependencies]
 dev = ["pytest>=8"]

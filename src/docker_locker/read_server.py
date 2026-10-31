@@ -151,7 +151,7 @@ def build_server(cfg: Optional[ReadServerConfig] = None):
     from mcp.server.fastmcp import FastMCP
 
     cfg = cfg or ReadServerConfig.from_env()
-    mcp = FastMCP("docker-locker-read")
+    mcp = FastMCP("docker-locker-read", log_level="WARNING")  # keep the reviewer's screen clean
 
     @mcp.tool()
     def get_pr_diff(diff_path: str) -> dict[str, Any]:
