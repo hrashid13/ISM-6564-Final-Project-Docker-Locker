@@ -1,0 +1,51 @@
+name: Docker Locker PR Triage
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    paths:
+      - "**.cs"
+      - "contoso-sample-C#-files/**"
+  workflow_dispatch:
+
+jobs:
+  triage:
+    name: Multi-Agent Policy & Security Triage
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies and Semgrep
+        run: |
+          python -m pip install --upgrade pip
+          pip install semgrep
+          pip install -e .
+
+      - name: Extract PR diff
+        run: |
+          git diff origin/${{ github.base_ref }}...HEAD > pr.diff || git diff HEAD~1 > pr.diff
+          head -n 25 pr.diff || true
+
+      - name: Run Docker Locker Triage (Eval Mode)
+        run: |
+          python -m docker_locker.pipeline scan contoso-sample-C#-files --diff pr.diff --eval --results pr-results.json
+        env:
+          LOCKER_LLM_MODE: replay
+
+      - name: Upload Triage Results & Audit Trace
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: docker-locker-triage-artifacts
+          path: |
+            pr-results.json
+            logs/audit.jsonl
