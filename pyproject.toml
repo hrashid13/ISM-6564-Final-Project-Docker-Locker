@@ -12,6 +12,9 @@ dependencies = [
     "pyyaml>=6.0",
 ]
 
+[project.scripts]
+docker-locker = "docker_locker.pipeline:main"
+
 [project.optional-dependencies]
 dev = ["pytest>=8"]
 

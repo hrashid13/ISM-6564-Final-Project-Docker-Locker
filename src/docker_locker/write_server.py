@@ -203,7 +203,7 @@ def build_server(cfg: Optional[WriteServerConfig] = None):
     from mcp.server.fastmcp import FastMCP
 
     cfg = cfg or WriteServerConfig.from_env()
-    mcp = FastMCP("docker-locker-write")
+    mcp = FastMCP("docker-locker-write", log_level="WARNING")  # keep the reviewer's screen clean
 
     @mcp.tool()
     def write_issue(
