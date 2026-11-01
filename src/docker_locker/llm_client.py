@@ -254,7 +254,9 @@ class LLMClient:
         self._api_key = api_key
         self._ledger = Path(spend_ledger) if spend_ledger else None
         self.stats = {"calls": 0, "live_calls": 0, "cache_hits": 0,
-                      "spent_usd": 0.0, "replayed_cost_usd": 0.0}
+                      "spent_usd": 0.0, "replayed_cost_usd": 0.0,
+                      # this client's own live spend; spent_usd is the cross-run ledger total
+                      "live_cost_usd": 0.0}
         if self._ledger and self._ledger.exists():
             try:
                 self.stats["spent_usd"] = float(json.loads(self._ledger.read_text())["spent_usd"])
@@ -328,6 +330,7 @@ class LLMClient:
 
     def _record_spend(self, cost: float) -> None:
         self.stats["spent_usd"] += cost
+        self.stats["live_cost_usd"] += cost
         if self._ledger:
             self._ledger.parent.mkdir(parents=True, exist_ok=True)
             self._ledger.write_text(json.dumps({"spent_usd": self.stats["spent_usd"]}))

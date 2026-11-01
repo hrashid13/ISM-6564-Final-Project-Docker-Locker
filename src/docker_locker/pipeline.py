@@ -100,7 +100,8 @@ def _summary(records, tickets, failed, gate_results, alerts_total, llm: LLMClien
         "write_refused": by("write_status", "refused"),
         "llm_calls": llm.stats["calls"],
         "llm_cache_hits": llm.stats["cache_hits"],
-        "llm_cost_usd_live": round(llm.stats["spent_usd"], 6),
+        "llm_cost_usd_live": round(llm.stats["live_cost_usd"], 6),     # this run only
+        "llm_spent_total_usd": round(llm.stats["spent_usd"], 6),       # running total vs the spend cap
         "llm_cost_usd_replayed": round(llm.stats["replayed_cost_usd"], 6),
         "seconds": round(seconds, 2),
     }
@@ -219,6 +220,7 @@ def run_rule_gen(
     output_fn: Callable[[str], None] = print,
     edit_fn: Optional[Callable[[Path], None]] = None,
     evidence_target: str = "contoso-sample-C#-files",
+    audit_log: Optional[Path] = None,
 ) -> dict[str, Any]:
     """Policy text (or a .md/.txt file) -> self-tested Semgrep rules -> human rule gate ->
     deploy_rule over the write MCP server. Nothing reaches the rule book without an A.
@@ -234,17 +236,17 @@ def run_rule_gen(
         return _run_rule_gen(policy_input, category=category, ws=ws, deploy=deploy,
                              review_pending=review_pending, reviewer=reviewer or _default_reviewer(),
                              llm=llm, input_fn=input_fn, output_fn=output_fn, edit_fn=edit_fn,
-                             evidence_target=evidence_target)
+                             evidence_target=evidence_target, audit_log=audit_log)
     finally:
         os.chdir(previous)
 
 
 def _run_rule_gen(policy_input, *, category, ws: Path, deploy, review_pending, reviewer, llm,
-                  input_fn, output_fn, edit_fn, evidence_target) -> dict[str, Any]:
+                  input_fn, output_fn, edit_fn, evidence_target, audit_log=None) -> dict[str, Any]:
     from .rule_gate import (RULE_GATE_AGENT, RULE_GATE_ALLOWED_TOOLS, RuleApprovalGate,
                             assign_rule_identity, load_pending, render_rule_screen, taken_rule_ids)
 
-    audit_log = ws / "logs" / "audit.jsonl"
+    audit_log = Path(audit_log) if audit_log else ws / "logs" / "audit.jsonl"
     audit = AuditLog(audit_log)
     policy_pack, semgrep_rules = ws / "rules" / "policy_pack.yml", ws / "rules" / "contoso-csharp-rules.yml"
     chroma_dir, pending_dir = ws / "data" / "chroma", ws / "rules" / "pending"
@@ -319,43 +321,104 @@ _RULE_BANNER = """==============================================================
 ================================================================================"""
 
 
+DEMO_POLICY = ("Do not invoke Thread.Abort() in managed code; use a CancellationToken for "
+               "cooperative cancellation.")
+DEMO_PR_DIR = "demo_pr"
+DEMO_PR_DIFF = "demo_pr/pr_dispatch_worker.diff"
+# What the demo copies into its sandbox. Everything it changes happens in the copy.
+DEMO_COPY = ("rules/policy_pack.yml", "rules/contoso-csharp-rules.yml", "data/chroma",
+             "data/backup_alerts.json", DEMO_PR_DIR)
+
+
+def prepare_demo_workspace(root: Path) -> Path:
+    """A fresh copy of the rule book, the policy index and the demo PR under
+    .locker/demo/<timestamp>/ (gitignored). The demo deploys rules and files tickets
+    there, so the real rules/ and data/ are never touched, and every demo run starts
+    from the same state -- which is what lets a recorded run replay."""
+    import shutil
+    from datetime import datetime
+
+    sandbox = root / ".locker" / "demo" / datetime.now().strftime("%Y%m%d-%H%M%S")
+    for rel in DEMO_COPY:
+        src, dst = root / rel, sandbox / rel
+        if not src.exists():
+            raise FileNotFoundError(f"demo needs {rel} in the project folder")
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        (shutil.copytree if src.is_dir() else shutil.copy2)(src, dst)
+    return sandbox
+
+
 def run_demo(
     workspace: Path | str = ".",
     reviewer: str = "",
     llm: Optional[LLMClient] = None,
     input_fn: Callable[[str], str] = input,
     output_fn: Callable[[str], None] = print,
-) -> None:
-    ws = Path(workspace).resolve()
+    audit_log: Optional[Path] = None,
+) -> dict[str, Any]:
+    """Part 1: a plain-English policy becomes a Semgrep rule; the reviewer approves (or not).
+    Part 2: a PR is scanned and triaged; the reviewer approves (or not) each ticket.
+    If the rule from part 1 was approved, it fires on the PR in part 2.
+
+    Replay: the model's answers depend only on the inputs, and the sandbox makes the
+    inputs identical on every run. So a recorded approve-path and a recorded reject-path
+    both replay with no key. (Choosing Edit, or a path never recorded, needs a live model.)
+    """
+    root = Path(workspace).resolve()
     reviewer = reviewer or _default_reviewer()
-    llm = llm or LLMClient.from_env()
+    if llm is None:
+        # Built before anything changes folder, with absolute paths, so the demo uses the
+        # project's real replay cache and spend ledger, not files inside the sandbox.
+        cache = Path(os.environ.get("LOCKER_CACHE_DIR", "cache/llm"))
+        llm = LLMClient.from_env(cache_dir=cache if cache.is_absolute() else root / cache,
+                                 spend_ledger=root / ".locker" / "spend.json")
+    require_semgrep()
+    sandbox = prepare_demo_workspace(root)
+    audit_log = Path(audit_log) if audit_log else root / "logs" / "audit.jsonl"  # stays in the project
 
     output_fn("\n" + "#" * 80)
-    output_fn("  DOCKER LOCKER — FULL SYSTEM DEMO")
-    output_fn("  Dual-Agent Security Triage + Autonomous Policy-to-AST Compilation")
+    output_fn("  DOCKER LOCKER DEMO")
+    output_fn(f"  Working on a copy of the rule book: {sandbox.relative_to(root).as_posix()}")
+    output_fn("  (the real rules/ and data/ folders are not changed)")
     output_fn("#" * 80 + "\n")
 
-    output_fn(">>> PART 1: Addressing the Differentiation Challenge (Autonomous Rule Synthesis)")
-    output_fn("Instead of tedious manual Semgrep rule authoring, a security lead submits a plain-English standard:\n")
-    demo_policy = "Never log sensitive customer personally identifiable information (PII) or plaintext credit card numbers in logs; sanitize before calling ILogger."
-    run_rule_gen(demo_policy, category="SECURITY", workspace=ws, deploy=True, llm=llm, reviewer=reviewer,
-                 input_fn=input_fn, output_fn=output_fn)
+    output_fn(">>> PART 1: a security lead writes a policy in plain English:")
+    output_fn(f'    "{DEMO_POLICY}"')
+    output_fn("    The rule synthesizer drafts a Semgrep rule, tests it with Semgrep, and you review it.")
+    output_fn("    The evidence line shows what the rule would flag in the incoming PR.\n")
+    gen = run_rule_gen(DEMO_POLICY, category="SECURITY", workspace=sandbox, deploy=True, llm=llm,
+                       reviewer=reviewer, input_fn=input_fn, output_fn=output_fn,
+                       evidence_target=DEMO_PR_DIR, audit_log=audit_log)
+    deployed = [r.rule_id for r in gen["results"] if r.deploy_status == "deployed"]
 
-    output_fn(">>> PART 2: Production PR Security & Quality Scan")
-    output_fn("Now scanning an incoming Pull Request diff: 'pr_payment_update.diff'...")
-    cfg = RunConfig(
-        target="contoso-sample-C#-files",
-        diff="contoso-sample-C#-files/diffs/pr_payment_update.diff",
-        workspace=ws,
-        eval_mode=False,
-        reviewer=reviewer,
-        tool_mode="agent",
-    )
-    run_pipeline(cfg, llm=llm, input_fn=input_fn, output_fn=output_fn)
+    output_fn("\n>>> PART 2: a pull request arrives: demo_pr/pr_dispatch_worker.diff")
+    output_fn("    " + (f"Your new rule {', '.join(deployed)} is now in the rule book, so it is part of this scan."
+                        if deployed else "No new rule was deployed, so the scan uses the existing rule book."))
+    cfg = RunConfig(target=DEMO_PR_DIR, diff=DEMO_PR_DIFF, workspace=sandbox, reviewer=reviewer,
+                    tool_mode="agent", audit_log=audit_log)
+    scan = run_pipeline(cfg, llm=llm, input_fn=input_fn, output_fn=output_fn)
 
     output_fn("\n" + "=" * 80)
-    output_fn("  DEMO COMPLETE: Verified end-to-end execution across all safety boundaries.")
+    output_fn("  DEMO COMPLETE")
+    output_fn(f"  Rules deployed: {', '.join(deployed) or 'none'}   Tickets filed: {scan['summary']['written']}")
+    output_fn(f"  Sandbox (rule book, tickets): {sandbox.relative_to(root).as_posix()}")
+    output_fn(f"  Audit log: {audit_log.as_posix()}")
     output_fn("=" * 80 + "\n")
+    return {"sandbox": sandbox, "rule_gen": gen, "scan": scan, "deployed": deployed}
+
+
+def scripted_input(answers: Optional[str], fallback: Callable[[str], str] = input) -> Callable[[str], str]:
+    """--answers "a,y,n": answer the first prompts automatically (rehearsal, recording),
+    then fall back to the keyboard. Each answer is echoed so the transcript reads naturally."""
+    queue = [a.strip() for a in (answers or "").split(",") if a.strip() != ""] if answers else []
+
+    def ask(prompt: str) -> str:
+        if queue:
+            answer = queue.pop(0)
+            print(f"{prompt}{answer}")
+            return answer
+        return fallback(prompt)
+    return ask
 
 
 # --------------------------------------------------------------------------- CLI
@@ -388,9 +451,11 @@ def build_parser() -> argparse.ArgumentParser:
     rg.add_argument("--workspace", default=".", help="project root (default: current folder)")
 
     # 3. demo
-    dm = sub.add_parser("demo", help="run the complete end-to-end showcase for live recording")
+    dm = sub.add_parser("demo", help="guided run: policy -> rule -> review, then PR scan -> review (sandboxed)")
     dm.add_argument("--reviewer", default="", help="name recorded on approvals")
     dm.add_argument("--workspace", default=".", help="project root (default: current folder)")
+    dm.add_argument("--answers", default="",
+                    help='answer the first prompts automatically, e.g. "a,y,n" (then the keyboard takes over)')
 
     return p
 
@@ -420,12 +485,15 @@ def main(argv: Optional[list[str]] = None) -> int:
 
     if args.command == "demo":
         try:
-            run_demo(workspace=args.workspace, reviewer=args.reviewer)
+            run_demo(workspace=args.workspace, reviewer=args.reviewer,
+                     input_fn=scripted_input(args.answers))
         except SemgrepNotInstalled as exc:
             print(f"\n{exc}", file=sys.stderr)
             return 5
         except ReplayMiss as exc:
-            print(f"\nReplay cache miss: {exc}\nRe-record with LOCKER_LLM_MODE=record (needs an API key).", file=sys.stderr)
+            print(f"\nReplay cache miss: {exc}\nThe recording covers the approve and reject paths of the demo. "
+                  "Edit, or any other change, needs a live model (LOCKER_LLM_MODE=record with an API key, "
+                  "or the local model).", file=sys.stderr)
             return 2
         except Exception as exc:
             print(f"\nError: {exc}", file=sys.stderr)
