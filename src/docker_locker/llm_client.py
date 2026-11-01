@@ -99,16 +99,34 @@ class AnthropicBackend:
         if base_url:
             kwargs["base_url"] = base_url
         self._client = anthropic.Anthropic(**kwargs)
+        self._anthropic = anthropic
+        # SDK 2.x removed `temperature` from messages.create(). Send it as a parameter
+        # when the installed SDK has one, otherwise through extra_body; if the API itself
+        # rejects it, drop it (determinism for grading comes from the replay cache anyway).
+        import inspect
+        self._sdk_has_temperature = "temperature" in inspect.signature(self._client.messages.create).parameters
+        self._send_temperature = True
 
     def complete(self, *, model, system, messages, tools, temperature, max_tokens) -> RawCompletion:
-        kwargs: dict[str, Any] = dict(
-            model=model, messages=messages, temperature=temperature, max_tokens=max_tokens,
-        )
+        kwargs: dict[str, Any] = dict(model=model, messages=messages, max_tokens=max_tokens)
         if system:
             kwargs["system"] = system
         if tools:
             kwargs["tools"] = tools
-        msg = self._client.messages.create(**kwargs)
+        if self._send_temperature:
+            if self._sdk_has_temperature:
+                kwargs["temperature"] = temperature
+            else:
+                kwargs["extra_body"] = {"temperature": temperature}
+        try:
+            msg = self._client.messages.create(**kwargs)
+        except self._anthropic.BadRequestError as exc:
+            if "temperature" not in str(exc).lower() or not self._send_temperature:
+                raise
+            self._send_temperature = False
+            kwargs.pop("temperature", None)
+            kwargs.pop("extra_body", None)
+            msg = self._client.messages.create(**kwargs)
         text_parts, calls = [], []
         for block in msg.content:
             if block.type == "text":
@@ -271,9 +289,11 @@ class LLMClient:
 
     # ---- cache -----------------------------------------------------------------
 
-    def _request(self, system: str, messages: list[dict], tools: list[dict]) -> dict[str, Any]:
+    def _request(self, system: str, messages: list[dict], tools: list[dict],
+                 max_tokens: Optional[int] = None) -> dict[str, Any]:
         return {"model": self.model, "system": system, "messages": messages,
-                "tools": tools, "temperature": self.temperature, "max_tokens": self.max_tokens}
+                "tools": tools, "temperature": self.temperature,
+                "max_tokens": max_tokens or self.max_tokens}
 
     @staticmethod
     def cache_key(request: dict[str, Any]) -> str:
@@ -330,9 +350,12 @@ class LLMClient:
 
     def complete(
         self, messages: list[dict], *, system: str = "", tools: Optional[list[dict]] = None,
+        max_tokens: Optional[int] = None,
     ) -> LLMResponse:
+        """max_tokens: per-call answer budget; None = the client default (1024). It is part
+        of the cache key, so only callers that change it get new keys."""
         tools = tools or []
-        request = self._request(system, messages, tools)
+        request = self._request(system, messages, tools, max_tokens)
         key = self.cache_key(request)
         self.stats["calls"] += 1
 
@@ -354,10 +377,16 @@ class LLMClient:
                 f"Spend cap ${self.spend_cap_usd:.2f} reached (spent ${self.stats['spent_usd']:.4f})."
             )
         t0 = time.perf_counter()
-        raw = self._get_backend().complete(
-            model=self.model, system=system, messages=messages, tools=tools,
-            temperature=self.temperature, max_tokens=self.max_tokens,
-        )
+        try:
+            raw = self._get_backend().complete(
+                model=self.model, system=system, messages=messages, tools=tools,
+                temperature=self.temperature, max_tokens=request["max_tokens"],
+            )
+        except LLMError:
+            raise
+        except Exception as exc:  # SDK, HTTP, auth, network: one error type for every caller
+            raise LLMError(f"{self._backend_name} call to {self.model} failed: "
+                           f"{type(exc).__name__}: {exc}") from exc
         latency = time.perf_counter() - t0
         cost = self._cost(raw.input_tokens, raw.output_tokens)
         self.stats["live_calls"] += 1

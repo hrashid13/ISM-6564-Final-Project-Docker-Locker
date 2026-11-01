@@ -44,7 +44,7 @@ import re
 from typing import Any, Iterable, Optional
 
 from .audit import AuditLog
-from .llm_client import LLMClient, LLMResponse
+from .llm_client import LLMClient, LLMError, LLMResponse
 from .models import Category, Decision, Finding, Ticket
 from .toolguard import AllowListedToolClient, ToolBackend, ToolNotAllowed
 from .validation import get_valid_ticket
@@ -316,11 +316,13 @@ class PolicyResearcher:
         try:
             ticket = get_valid_ticket(ask, _RetrievedView(retrieved), self.audit,
                                       issue_id=issue_id, max_retries=self.max_retries)
-        except Exception as exc:  # ReplayMiss, SpendCapExceeded, network: fail closed, loudly
+        except LLMError as exc:  # model/API/network trouble: stop the run, never a quiet "failed"
+            self.audit.event("llm_error", issue_id=issue_id, agent=AGENT_NAME,
+                             reason=f"{type(exc).__name__}: {str(exc)[:300]}")
+            raise
+        except Exception as exc:  # anything else in our own handling: fail closed for this finding
             self.audit.event("fail_closed", issue_id=issue_id, agent=AGENT_NAME,
                              reason=f"{type(exc).__name__}: {str(exc)[:300]}")
-            if exc.__class__.__name__ in ("ReplayMiss", "SpendCapExceeded"):
-                raise  # the operator needs to see these, not a silently empty run
             return None
 
         if ticket is not None:

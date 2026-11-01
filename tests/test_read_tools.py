@@ -12,6 +12,14 @@ from docker_locker.read_tools import (
 from docker_locker.toolguard import AllowListedToolClient, ToolNotAllowed
 
 
+@pytest.fixture
+def no_semgrep(monkeypatch):
+    """These tests are about the recorded backup-alerts path, which is only used when
+    Semgrep is not installed. Force that path even on machines that have Semgrep."""
+    import docker_locker.semgrep_cli as cli
+    monkeypatch.setattr(cli, "find_semgrep", lambda: None)
+
+
 SAMPLE_DIFF = """--- a/OrderService.cs
 +++ b/OrderService.cs
 @@ -10,6 +10,8 @@ namespace Contoso
@@ -43,7 +51,7 @@ def test_get_pr_diff_file():
     assert len(res["changed_lines"]["contoso-sample-C#-files/OrderService.cs"]) > 0
 
 
-def test_run_semgrep_scan_with_backup_alerts():
+def test_run_semgrep_scan_with_backup_alerts(no_semgrep):
     alerts = run_semgrep_scan(
         target_path="contoso-sample-C#-files/UserRepository.cs",
         backup_alerts_path="data/backup_alerts.json",
@@ -53,7 +61,7 @@ def test_run_semgrep_scan_with_backup_alerts():
     assert "SEC-002-SQL-INJECTION" in rule_ids
 
 
-def test_run_semgrep_scan_filtered_by_diff():
+def test_run_semgrep_scan_filtered_by_diff(no_semgrep):
     # OrderService diff only modifies lines 16-37
     alerts = run_semgrep_scan(
         target_path="contoso-sample-C#-files/OrderService.cs",
@@ -92,3 +100,22 @@ def test_agent1_allowed_tools_with_read_backend():
     # Forbidden call
     with pytest.raises(ToolNotAllowed):
         client.call("query_policies", {"query": "credentials"})
+
+
+def test_backup_alerts_are_only_a_fallback_when_semgrep_is_missing(no_semgrep):
+    from docker_locker.read_tools import run_semgrep_scan_with_source
+    alerts, source = run_semgrep_scan_with_source("contoso-sample-C#-files")
+    assert source == "backup_alerts" and alerts
+
+
+def test_a_clean_semgrep_scan_does_not_show_recorded_alerts(tmp_path, monkeypatch):
+    """Semgrep present but finding nothing must return nothing, not the backup file."""
+    import docker_locker.read_tools as rt
+    import docker_locker.semgrep_cli as cli
+
+    class Proc:
+        stdout = '{"results": [], "errors": []}'
+    monkeypatch.setattr(cli, "find_semgrep", lambda: "/fake/semgrep")
+    monkeypatch.setattr(rt.subprocess, "run", lambda *a, **k: Proc())
+    alerts, source = rt.run_semgrep_scan_with_source("contoso-sample-C#-files")
+    assert source == "semgrep" and alerts == []

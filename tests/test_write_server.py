@@ -170,12 +170,13 @@ def live_server(tmp_path):
         yield backend, tmp_path
 
 
-def test_over_mcp_server_offers_exactly_one_tool(live_server):
+def test_over_mcp_server_offers_exactly_the_two_write_tools(live_server):
     backend, _ = live_server
-    tools = backend.list_tools()
-    assert [t["name"] for t in tools] == ["write_issue"]
-    assert "approval_token" in tools[0]["input_schema"]["required"]
-    assert "CHANGES something" in tools[0]["description"]
+    tools = {t["name"]: t for t in backend.list_tools()}
+    assert sorted(tools) == ["deploy_rule", "write_issue"]
+    for t in tools.values():
+        assert "approval_token" in t["input_schema"]["required"]
+        assert "CHANGES something" in t["description"]
 
 
 def test_over_mcp_approved_write_and_refusal(live_server):

@@ -189,14 +189,15 @@ def triage_single_alert(
     reason = "Failed to parse Agent 1 response"
 
     for attempt in range(max_retries + 1):
+        # A model/API/network error is NOT a triage answer: it propagates and stops the
+        # run. (It used to fall through to IGNORE_FALSE_POSITIVE, which turned an outage
+        # or a bad API key into "every alert is noise" -- failing open, silently.)
+        response = llm.complete(messages, system=AGENT1_SYSTEM_PROMPT)
+        raw_text = response.text
         try:
-            response = llm.complete(messages, system=AGENT1_SYSTEM_PROMPT)
-            raw_text = response.text
             decision, reason = parse_triage_response(raw_text)
             break
-        except Exception as exc:
-            if isinstance(exc, (ReplayMiss, SpendCapExceeded)):
-                raise
+        except Exception as exc:  # the model answered, but not in the required format
             if attempt < max_retries:
                 messages.append({"role": "assistant", "content": raw_text if "raw_text" in locals() else ""})
                 messages.append({

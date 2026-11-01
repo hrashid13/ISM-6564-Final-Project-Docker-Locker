@@ -12,6 +12,7 @@ Settings, from environment variables at start-up (never from a tool argument):
     LOCKER_SEMGREP_RULES    Semgrep rules file    (default: rules/contoso-csharp-rules.yml)
     LOCKER_BACKUP_ALERTS    fallback alerts       (default: data/backup_alerts.json)
     LOCKER_CHROMA_DIR       policy vector store   (default: data/chroma)
+    LOCKER_POLICY_PACK      the rule book (source of truth for Chroma; default: rules/policy_pack.yml)
     LOCKER_AUDIT_LOG, LOCKER_RUN_ID   shared trace, as for the write server
 
 This server can only READ. It holds no approval secret and has no tool that writes a
@@ -36,7 +37,7 @@ from .audit import AuditLog
 from .models import Category
 from .read_tools import get_pr_diff as _get_pr_diff
 from .read_tools import query_policies as _query_policies
-from .read_tools import run_semgrep_scan as _run_semgrep_scan
+from .read_tools import run_semgrep_scan_with_source as _run_semgrep_scan
 
 MAX_RESULTS = 5
 MAX_QUERY_CHARS = 500
@@ -56,6 +57,7 @@ class ReadServerConfig:
         semgrep_rules: str | Path = "rules/contoso-csharp-rules.yml",
         backup_alerts: str | Path = "data/backup_alerts.json",
         chroma_dir: str | Path = "data/chroma",
+        policy_pack: str | Path = "rules/policy_pack.yml",
         audit: Optional[AuditLog] = None,
         query_fn: Optional[Callable[..., list[dict[str, Any]]]] = None,  # tests inject a fake
     ):
@@ -63,6 +65,7 @@ class ReadServerConfig:
         self.semgrep_rules = semgrep_rules
         self.backup_alerts = backup_alerts
         self.chroma_dir = chroma_dir
+        self.policy_pack = policy_pack
         self.audit = audit or AuditLog()
         self.query_fn = query_fn or _query_policies
 
@@ -74,6 +77,7 @@ class ReadServerConfig:
             semgrep_rules=env.get("LOCKER_SEMGREP_RULES", "rules/contoso-csharp-rules.yml"),
             backup_alerts=env.get("LOCKER_BACKUP_ALERTS", "data/backup_alerts.json"),
             chroma_dir=env.get("LOCKER_CHROMA_DIR", "data/chroma"),
+            policy_pack=env.get("LOCKER_POLICY_PACK", "rules/policy_pack.yml"),
             audit=AuditLog(env.get("LOCKER_AUDIT_LOG", "logs/audit.jsonl"),
                            run_id=env.get("LOCKER_RUN_ID") or None),
         )
@@ -119,10 +123,10 @@ def run_semgrep_scan_impl(cfg: ReadServerConfig, target_path: str,
     target = inside_workspace(cfg, "run_semgrep_scan", target_path, suffixes={".cs"}, allow_dir=True)
     diff = (inside_workspace(cfg, "run_semgrep_scan", diff_path, suffixes=DIFF_SUFFIXES)
             if diff_path else None)
-    alerts = _run_semgrep_scan(target_path=target, diff_path=diff,
-                               rules_path=cfg.semgrep_rules, backup_alerts_path=cfg.backup_alerts)
+    alerts, source = _run_semgrep_scan(target_path=target, diff_path=diff,
+                                       rules_path=cfg.semgrep_rules, backup_alerts_path=cfg.backup_alerts)
     return {"alerts": alerts[:MAX_ALERTS], "total": len(alerts),
-            "truncated": len(alerts) > MAX_ALERTS}
+            "truncated": len(alerts) > MAX_ALERTS, "scanner": source}
 
 
 def query_policies_impl(cfg: ReadServerConfig, query: Optional[str] = None,
@@ -173,7 +177,8 @@ def build_server(cfg: Optional[ReadServerConfig] = None):
         Read-only: changes nothing. Each alert has issue_id, file_path, line_number,
         semgrep_rule_id, message, severity and code_snippet. If diff_path is given, only
         alerts on lines that PR changed are returned. Alerts are leads to triage, not
-        confirmed problems; many are deliberate noise.
+        confirmed problems; many are deliberate noise. "scanner" says whether the alerts
+        came from Semgrep or from the recorded backup file (Semgrep not installed).
 
         Arguments:
           target_path: a .cs file or a folder of C# files inside the project.
@@ -204,9 +209,27 @@ def build_server(cfg: Optional[ReadServerConfig] = None):
     return mcp
 
 
+def sync_rule_index(cfg: ReadServerConfig) -> dict[str, Any]:
+    """Before serving: make Chroma match the YAML rule book (the source of truth).
+    A no-op when already in sync; a rebuild otherwise. Logged either way."""
+    from .chroma_loader import sync_policy_collection
+
+    out = sync_policy_collection(cfg.policy_pack, cfg.chroma_dir)
+    cfg.audit.event("rule_index_sync", source="read_server", **out)
+    return out
+
+
 def main() -> None:
+    import sys
+
     cfg = ReadServerConfig.from_env()
     os.chdir(cfg.workspace)  # Zach's relative defaults (rules/, data/) resolve from the project root
+    try:
+        sync_rule_index(cfg)
+    except Exception as exc:  # fail closed: never serve rules that disagree with the YAML
+        print(f"read server: the policy index in {cfg.chroma_dir} does not match {cfg.policy_pack} "
+              f"and could not be rebuilt: {exc}", file=sys.stderr)
+        sys.exit(1)
     build_server(cfg).run()  # stdio transport
 
 
