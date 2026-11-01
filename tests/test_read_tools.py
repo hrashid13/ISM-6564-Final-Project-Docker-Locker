@@ -119,3 +119,20 @@ def test_a_clean_semgrep_scan_does_not_show_recorded_alerts(tmp_path, monkeypatc
     monkeypatch.setattr(rt.subprocess, "run", lambda *a, **k: Proc())
     alerts, source = rt.run_semgrep_scan_with_source("contoso-sample-C#-files")
     assert source == "semgrep" and alerts == []
+
+
+def test_requires_login_placeholder_is_replaced_by_the_real_code(tmp_path):
+    """Semgrep without a login puts "requires login" where the matched code should be."""
+    from docker_locker.read_tools import _normalize_alert
+    f = tmp_path / "A.cs"
+    f.write_text("class A {\n  void M() {\n    var r = new Random();\n  }\n}\n", encoding="utf-8")
+    raw = {"check_id": "SEC-004-INSECURE-RANDOM", "path": str(f), "start": {"line": 3}, "end": {"line": 3},
+           "extra": {"message": "m", "severity": "ERROR", "lines": "requires login"}}
+    assert _normalize_alert(raw)["code_snippet"] == "var r = new Random();"
+
+
+def test_real_code_from_semgrep_or_backup_alerts_is_kept_as_is():
+    from docker_locker.read_tools import _normalize_alert
+    raw = {"check_id": "X-1", "path": "nowhere.cs", "start": {"line": 9}, "end": {"line": 9},
+           "extra": {"lines": "  string q = a + b;  "}}
+    assert _normalize_alert(raw)["code_snippet"] == "string q = a + b;"

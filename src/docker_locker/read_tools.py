@@ -86,6 +86,18 @@ def get_pr_diff(diff_path: str | Path) -> dict[str, Any]:
 # 2. run_semgrep_scan
 # ---------------------------------------------------------------------------
 
+def _matched_code(raw: dict[str, Any], lines: str) -> str:
+    """The flagged code. Semgrep without a login returns the text "requires login"
+    instead of the code; only then is the code read from the file by line number.
+    (Backup alerts carry real code in `lines`, sometimes with a wrong line number, so
+    their text is kept rather than re-read from the file.)"""
+    from .semgrep_cli import LOGIN_PLACEHOLDER, matched_code
+
+    if lines and lines.strip() != LOGIN_PLACEHOLDER:
+        return lines.strip()
+    return matched_code(raw)
+
+
 def _normalize_alert(raw: dict[str, Any]) -> dict[str, Any]:
     file_path = str(raw.get("path", "")).replace("\\", "/")
     # Remove leading ./ if present
@@ -114,7 +126,7 @@ def _normalize_alert(raw: dict[str, Any]) -> dict[str, Any]:
         "semgrep_rule_id": rule_id,
         "message": message,
         "severity": severity,
-        "code_snippet": lines.strip(),
+        "code_snippet": _matched_code(raw, lines),
     }
 
 
@@ -151,6 +163,10 @@ def run_semgrep_scan_with_source(
                 semgrep_bin,
                 "--config", str(rules_path),
                 "--json", "--metrics=off", "--disable-version-check", "--quiet",
+                # The target was chosen explicitly (and the read server keeps it inside the
+                # workspace); git-ignore rules must not silently drop it -- e.g. the demo
+                # sandbox lives in the gitignored .locker/ folder.
+                "--no-git-ignore",
                 str(target_path),
             ]
             # stdin=DEVNULL: never let Semgrep inherit the MCP server's stdin (the protocol pipe)

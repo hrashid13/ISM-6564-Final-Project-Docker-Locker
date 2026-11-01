@@ -125,3 +125,17 @@ def test_default_calls_keep_their_cache_keys():
     llm = LLMClient(mode="live", api_key="fake")
     assert llm._request("s", [], []) == llm._request("s", [], [], None)
     assert llm._request("s", [], [])["max_tokens"] == 1024
+
+
+def test_live_cost_is_this_runs_cost_not_the_running_total(tmp_path):
+    ledger = tmp_path / "spend.json"
+    ledger.write_text('{"spent_usd": 0.5}')
+    llm = LLMClient(mode="live", api_key="fake", spend_ledger=ledger, price_in_per_mtok=1, price_out_per_mtok=1)
+
+    class One:
+        def complete(self, **_):
+            return RawCompletion("{}", [], "end_turn", 1000, 0)
+    llm._backend = One()
+    llm.complete([{"role": "user", "content": "x"}])
+    assert llm.stats["live_cost_usd"] == pytest.approx(0.001)
+    assert llm.stats["spent_usd"] == pytest.approx(0.501)

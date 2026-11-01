@@ -75,8 +75,8 @@ def run_semgrep(config: str | Path, targets: Sequence[str | Path], *, timeout_s:
 
     --no-git-ignore: these targets are files WE chose (self-test fixtures, evidence scans,
     test workspaces), often under the gitignored .locker/ folder. With git-aware targeting
-    Semgrep would silently skip them and report no matches. (The pipeline's project scan
-    in read_tools.py still respects .gitignore.)"""
+    Semgrep would silently skip them and report no matches. (read_tools.py's scan does the
+    same: its target is chosen explicitly too.)"""
     exe = require_semgrep()
     cmd = [exe, "--config", str(config), "--json", "--metrics=off", "--disable-version-check",
            "--quiet", "--no-git-ignore", *[str(t) for t in targets]]
@@ -92,6 +92,33 @@ def run_semgrep(config: str | Path, targets: Sequence[str | Path], *, timeout_s:
     except json.JSONDecodeError as exc:
         tail = (proc.stderr or proc.stdout or "").strip()[-500:]
         raise SemgrepError(f"semgrep exited {proc.returncode} without JSON output: {tail}") from exc
+
+
+LOGIN_PLACEHOLDER = "requires login"
+MAX_SNIPPET_LINES = 6
+
+
+def matched_code(result: dict[str, Any], base: Optional[Path] = None) -> str:
+    """The code a Semgrep result matched, read from the source file by line numbers.
+
+    Newer Semgrep versions put the literal text "requires login" in extra.lines unless
+    you are logged in to Semgrep's cloud service. The file on disk is the trustworthy
+    source anyway, so read it there; fall back to extra.lines only if the file is unreadable."""
+    start = int((result.get("start") or {}).get("line") or 1)
+    end = int((result.get("end") or {}).get("line") or start)
+    end = min(max(end, start), start + MAX_SNIPPET_LINES - 1)
+    path = Path(str(result.get("path", "")))
+    if base is not None and not path.is_absolute():
+        path = Path(base) / path
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+        snippet = "\n".join(lines[start - 1:end]).strip()
+        if snippet:
+            return snippet
+    except (OSError, UnicodeDecodeError):
+        pass
+    fallback = str((result.get("extra") or {}).get("lines", "")).strip()
+    return "" if fallback == LOGIN_PLACEHOLDER else fallback
 
 
 def error_messages(data: dict[str, Any]) -> list[str]:

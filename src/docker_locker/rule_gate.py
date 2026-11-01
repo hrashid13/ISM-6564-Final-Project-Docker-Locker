@@ -32,8 +32,8 @@ import yaml
 from .approval import deploy_rule_arguments
 from .audit import AuditLog
 from .rule_synthesizer import SynthesizedRule, _unwrap_rule_yaml, verify_semgrep_rule
-from .semgrep_cli import (SemgrepError, SemgrepNotInstalled, error_messages, run_semgrep, scratch_dir,
-                          scratch_root)
+from .semgrep_cli import (SemgrepError, SemgrepNotInstalled, error_messages, matched_code, run_semgrep,
+                          scratch_dir, scratch_root)
 from .toolguard import AllowListedToolClient
 from .write_server import CATEGORY_PREFIX, dump_yaml
 
@@ -193,7 +193,7 @@ def find_matches(rule: SynthesizedRule, workspace: Path, target: str) -> tuple[l
             p = p.resolve().relative_to(Path(workspace).resolve())
         except ValueError:
             pass
-        code = " ".join(str(r.get("extra", {}).get("lines", "")).split())[:70]
+        code = " ".join(matched_code(r).split())[:70]
         lines.append(f"{p.as_posix()}:{r.get('start', {}).get('line', '?')}  {code}")
     errs = error_messages(data)
     return lines, (errs[0] if errs and not lines else None)
