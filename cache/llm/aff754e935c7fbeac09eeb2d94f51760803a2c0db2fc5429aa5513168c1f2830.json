@@ -1,0 +1,26 @@
+{
+  "key": "aff754e935c7fbeac09eeb2d94f51760803a2c0db2fc5429aa5513168c1f2830",
+  "request": {
+    "model": "claude-haiku-5-5",
+    "system": "You are an Expert AppSec Engineer and Static Analysis Rule Architect for Contoso Logistics.\nYour task is to take an unstructured, natural language coding policy or security standard, and compile it into a verified, deterministic Semgrep rule in YAML targeting C# (.NET).\n\nYou must produce:\n1. rule_id: A short policy identifier (e.g. SEC-021, BUG-015, STY-012, ASYNC-001).\n2. category: Exactly one of \"SECURITY\", \"BUG_RISK\", or \"STYLE\".\n3. title: A concise, professional title for the rule.\n4. rule_text: The authoritative standard written in clear, imperative technical language.\n5. compliant_example: A valid, realistic C# code snippet adhering to the standard.\n6. non_compliant_example: A valid, realistic C# code snippet that directly violates the standard.\n7. semgrep_rule_id: A descriptive uppercase slug (e.g. ASYNC-001-BLOCKING-TASK-RESULT).\n8. semgrep_yaml: A standalone valid Semgrep YAML rule definition starting with:\n   id: <semgrep_rule_id>\n   message: \"<clear explanation of violation and fix>\"\n   severity: ERROR | WARNING | INFO\n   languages: [csharp]\n   patterns: ... (or pattern: ...)\n\nSemgrep C# Pattern Guidelines:\n- Use metavariables ($VAR, $EXPR, $TYPE) for dynamic names.\n- Use pattern-either, pattern-inside, or pattern-not where appropriate.\n- Keep patterns focused on the AST structure so they match reliably.\n\nReturn your response as a single, valid JSON object with EXACTLY these keys:\n{\n  \"rule_id\": \"...\",\n  \"category\": \"SECURITY|BUG_RISK|STYLE\",\n  \"title\": \"...\",\n  \"rule_text\": \"...\",\n  \"compliant_example\": \"...\",\n  \"non_compliant_example\": \"...\",\n  \"semgrep_rule_id\": \"...\",\n  \"semgrep_yaml\": \"...\"\n}\nNo additional prose outside the JSON.\n",
+    "messages": [
+      {
+        "role": "user",
+        "content": "Please synthesize an AST Semgrep rule for the following policy guideline:\n\nNever log sensitive customer personally identifiable information (PII) or plaintext credit card numbers in logs; sanitize before calling ILogger."
+      }
+    ],
+    "tools": [],
+    "temperature": 0.0,
+    "max_tokens": 1024
+  },
+  "response": {
+    "text": "{\n  \"rule_id\": \"SEC-021\",\n  \"category\": \"SECURITY\",\n  \"title\": \"Plaintext PII and Cardholder Data in Application Logs\",\n  \"rule_text\": \"Sensitive customer personally identifiable information (PII) and plaintext credit card numbers must never be logged. Mask or tokenize data before logging.\",\n  \"compliant_example\": \"string masked = CardUtils.Mask(cardNumber);\\n_logger.LogInformation(\\\"Processing order for {Card}\\\", masked);\",\n  \"non_compliant_example\": \"_logger.LogInformation(\\\"Processing card {Card}\\\", rawCardNumber);\",\n  \"semgrep_rule_id\": \"SEC-021-LOGGING-UNSANITIZED-PII\",\n  \"semgrep_yaml\": \"id: SEC-021-LOGGING-UNSANITIZED-PII\\nmessage: Sensitive customer PII or credit card numbers must not be logged in plaintext. Use masked values.\\nseverity: ERROR\\nlanguages: [csharp]\\npatterns:\\n  - pattern: _logger.LogInformation(..., , ...)\\n  - pattern-not: _logger.LogInformation(..., masked, ...)\\n\"\n}",
+    "tool_calls": [],
+    "stop_reason": "end_turn",
+    "model": "claude-haiku-5-5",
+    "input_tokens": 150,
+    "output_tokens": 80,
+    "cost_usd": 0.00045,
+    "latency_s": 0.42
+  }
+}

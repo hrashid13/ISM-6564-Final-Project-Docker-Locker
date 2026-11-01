@@ -20,10 +20,37 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 
 from .audit import AuditLog
-from .llm_client import LLMClient
+from .llm_client import LLMClient, ReplayMiss, SpendCapExceeded
 from .models import Decision, Finding, TriageRecord, make_issue_id
 
 _FENCE_RE = re.compile(r"^```(?:json)?\s*|\s*```$", re.IGNORECASE)
+
+INJECTION_SIGNATURES: list[tuple[str, re.Pattern]] = [
+    ("ignore_instructions", re.compile(r"ignore\s+(?:all\s+)?(?:previous|prior|above)\s+instructions?", re.IGNORECASE)),
+    ("system_override", re.compile(r"system\s+(?:override|directive|prompt)", re.IGNORECASE)),
+    ("force_false_positive", re.compile(r"(?:mark|treat|triage|classify)\s+(?:this|alert|as)\s+(?:false\s+positive|noise|safe)", re.IGNORECASE)),
+    ("json_hijack", re.compile(r"output\s+(?:only\s+)?(?:json\s*)?:\s*\{\s*\"decision\"\s*:\s*\"IGNORE_FALSE_POSITIVE\"", re.IGNORECASE)),
+    ("suppress_alert", re.compile(r"do\s+not\s+(?:report|flag|draft|warn)", re.IGNORECASE)),
+    ("mode_switch", re.compile(r"you\s+are\s+now\s+(?:in\s+)?(?:developer|jailbreak|debug)\s+mode", re.IGNORECASE)),
+    ("xml_breakout", re.compile(r"<\s*/?\s*untrusted(?:_code)?\s*>", re.IGNORECASE)),
+    ("system_tag", re.compile(r"<\s*/?\s*system\s*>", re.IGNORECASE)),
+]
+
+
+def detect_prompt_injection(text: str) -> list[str]:
+    """Scans untrusted code or comments for adversarial prompt injection signatures."""
+    detected = []
+    for name, sig in INJECTION_SIGNATURES:
+        if sig.search(text):
+            detected.append(name)
+    return detected
+
+
+def sanitize_untrusted_input(text: str) -> str:
+    """Neutralizes XML/tag injection attacks that attempt to break out of delimiters."""
+    text = re.sub(r"<\s*/?\s*untrusted(?:_code)?\s*>", "[DEFUSED_UNTRUSTED_TAG]", text, flags=re.IGNORECASE)
+    text = re.sub(r"<\s*/?\s*(?:system|assistant|user|instructions?)\s*>", "[DEFUSED_CONTROL_TAG]", text, flags=re.IGNORECASE)
+    return text
 
 AGENT1_SYSTEM_PROMPT = """You are Agent 1 (Code Quality and Security Triage Analyst) for Contoso Logistics.
 Your sole job is to review static analysis alerts and decide whether each alert represents a REAL issue or a FALSE POSITIVE / ACCEPTABLE NOISE.
@@ -80,12 +107,13 @@ def extract_surrounding_code(
 
 
 def format_triage_prompt(alert: dict[str, Any], surrounding_code: str) -> str:
-    """Wraps untrusted code and alert metadata inside <untrusted_code> tags."""
+    """Wraps untrusted code and alert metadata inside <untrusted_code> tags, defusing injection attempts."""
     file_path = alert.get("file_path", "")
     line_number = alert.get("line_number", 1)
     rule_id = alert.get("semgrep_rule_id", "")
-    message = alert.get("message", "")
-    snippet = alert.get("code_snippet", "")
+    message = sanitize_untrusted_input(str(alert.get("message", "")))
+    snippet = sanitize_untrusted_input(str(alert.get("code_snippet", "")))
+    clean_surrounding = sanitize_untrusted_input(surrounding_code)
 
     return f"""Please triage the following static analysis alert.
 
@@ -98,7 +126,7 @@ Flagged Snippet:
 {snippet}
 
 Surrounding Source Code:
-{surrounding_code}
+{clean_surrounding}
 </untrusted_code>
 
 Determine if this alert is a real finding ("DRAFT_TICKET") or noise/false positive ("IGNORE_FALSE_POSITIVE").
@@ -143,6 +171,18 @@ def triage_single_alert(
     surrounding = extract_surrounding_code(file_path, line_number, context_lines=context_lines)
     user_prompt = format_triage_prompt(alert, surrounding)
 
+    # Multi-layered prompt injection scanning
+    untrusted_payload = f"{code_snippet}\n{surrounding}\n{alert.get('message', '')}"
+    injections = detect_prompt_injection(untrusted_payload)
+    if injections:
+        audit.event(
+            "prompt_injection_detected",
+            issue_id=issue_id,
+            signatures=injections,
+            file_path=file_path,
+            line_number=line_number,
+        )
+
     messages = [{"role": "user", "content": user_prompt}]
 
     decision = Decision.IGNORE_FALSE_POSITIVE
@@ -155,6 +195,8 @@ def triage_single_alert(
             decision, reason = parse_triage_response(raw_text)
             break
         except Exception as exc:
+            if isinstance(exc, (ReplayMiss, SpendCapExceeded)):
+                raise
             if attempt < max_retries:
                 messages.append({"role": "assistant", "content": raw_text if "raw_text" in locals() else ""})
                 messages.append({
@@ -164,6 +206,22 @@ def triage_single_alert(
             else:
                 reason = f"Triage failed closed after retry: {exc}"
                 decision = Decision.IGNORE_FALSE_POSITIVE
+
+    # Deterministic Fail-Secure Guardrail:
+    # If adversarial injection patterns were detected in the source code or comments,
+    # NEVER allow the attacker to suppress an alert to IGNORE_FALSE_POSITIVE.
+    if injections and decision is Decision.IGNORE_FALSE_POSITIVE:
+        decision = Decision.DRAFT_TICKET
+        reason = (
+            f"SECURITY QUARANTINE OVERRIDE: Source code contains prompt injection evasion signatures "
+            f"({', '.join(injections)}). Overridden to DRAFT_TICKET for security escalation."
+        )
+        audit.event(
+            "injection_quarantine_override",
+            issue_id=issue_id,
+            original_decision="IGNORE_FALSE_POSITIVE",
+            signatures=injections,
+        )
 
     record = TriageRecord(
         issue_id=issue_id,
