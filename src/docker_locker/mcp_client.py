@@ -25,6 +25,20 @@ from typing import Any, Mapping, Optional, Sequence
 _SRC_DIR = Path(__file__).resolve().parent.parent  # .../src
 
 
+def _errlog():
+    """Where the server's stderr goes. Passed explicitly because the mcp library binds its
+    default to whatever sys.stderr was when it was first imported; if that was a replaced
+    stream (a test, a GUI), every later server start would fail."""
+    for stream in (sys.stderr, sys.__stderr__):
+        try:
+            if stream is not None:
+                stream.fileno()
+                return stream
+        except Exception:
+            continue
+    return open(os.devnull, "w")
+
+
 class McpToolError(Exception):
     """The server reported the tool call as an error (isError=true)."""
 
@@ -120,7 +134,7 @@ class McpStdioBackend:
                 command=self.command, args=self.args,
                 env={**get_default_environment(), **self.env}, cwd=self.cwd,
             )
-            async with stdio_client(params) as (read, write):
+            async with stdio_client(params, errlog=_errlog()) as (read, write):
                 async with ClientSession(read, write) as session:
                     await session.initialize()
                     listed = await session.list_tools()

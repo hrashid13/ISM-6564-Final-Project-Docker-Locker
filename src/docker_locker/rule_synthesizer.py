@@ -250,14 +250,23 @@ def verify_semgrep_rule(
     return VerificationResult(matched_bad and not matched_good, matched_bad, matched_good, err.strip())
 
 
+# A rule plus two complete C# files is a long answer, and models can spend part of the
+# budget before writing any JSON: with the shared 1024-token default, Haiku 5.5 returned
+# an empty answer (stop_reason=max_tokens) on all three attempts. Triage and policy
+# answers are short and keep the default.
+SYNTH_MAX_TOKENS = 4096
+
+
 class RuleSynthesizer:
     """Drafts and self-tests rules. It cannot deploy them: that is the write server's
     deploy_rule tool, reached only through the rule gate after a human approves."""
 
-    def __init__(self, llm: LLMClient, audit: AuditLog, max_refinements: int = 2):
+    def __init__(self, llm: LLMClient, audit: AuditLog, max_refinements: int = 2,
+                 max_tokens: int = SYNTH_MAX_TOKENS):
         self.llm = llm
         self.audit = audit
         self.max_refinements = max_refinements
+        self.max_tokens = max_tokens
 
     def synthesize(
         self,
@@ -283,8 +292,21 @@ class RuleSynthesizer:
 
         for attempt in range(self.max_refinements + 1):
             iterations += 1
-            response = self.llm.complete(messages, system=RULE_SYNTHESIZER_SYSTEM_PROMPT)
+            response = self.llm.complete(messages, system=RULE_SYNTHESIZER_SYSTEM_PROMPT,
+                                         max_tokens=self.max_tokens)
             raw_text = response.text
+            if response.stop_reason in ("max_tokens", "length") and not raw_text.rstrip().endswith("}"):
+                # Cut off before the JSON was finished: say so plainly instead of a JSON error.
+                v_res = VerificationResult(False, False, False,
+                                           f"The model's answer was cut off at its {self.max_tokens}-token limit "
+                                           f"before the JSON was complete ({len(raw_text)} characters received).")
+                last_error = v_res.error_message
+                if attempt < self.max_refinements:
+                    messages.append({"role": "assistant", "content": raw_text or "(empty)"})
+                    messages.append({"role": "user", "content":
+                                     "Your answer was cut off. Reply again with ONLY the JSON object, kept short: "
+                                     "minimal C# files, no comments, no explanation."})
+                continue
             try:
                 rule_data = _clean_json_response(raw_text)
                 v_res = verify_semgrep_rule(
