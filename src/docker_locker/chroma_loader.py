@@ -3,10 +3,19 @@
 Loads rules/policy_pack.yml into a persistent Chroma collection using local
 all-MiniLM-L6-v2 ONNX embeddings. Supports both semantic search with category
 filters and deterministic exact rule_id lookup.
+
+Source of truth: rules/policy_pack.yml. Chroma is only a search index BUILT FROM it,
+never edited directly. sync_policy_collection() fingerprints the YAML, and rebuilds
+the collection whenever the fingerprint or the set of rule ids differs, so Agent 2
+(which searches Chroma) and the write server (which checks citations against the
+YAML) always read the same rule book.
+
+    python -m docker_locker.chroma_loader --sync     # rebuild only if out of date
 """
 from __future__ import annotations
 
 import argparse
+import hashlib
 from pathlib import Path
 from typing import Any, Mapping, Optional
 
@@ -43,8 +52,10 @@ def populate_policy_collection(
     collection_name: str = COLLECTION_NAME,
     persist_dir: str | Path = DEFAULT_CHROMA_DIR,
     recreate: bool = False,
+    embedding_function: Any = None,
 ) -> chromadb.Collection:
-    """Populates or updates the Chroma collection from policy definitions."""
+    """Populates or updates the Chroma collection from policy definitions.
+    embedding_function: None = Chroma's default local model; tests pass a stand-in."""
     if client is None:
         client = get_chroma_client(persist_dir)
     if policies is None:
@@ -56,9 +67,11 @@ def populate_policy_collection(
         except Exception:
             pass
 
+    ef_kwargs = {"embedding_function": embedding_function} if embedding_function is not None else {}
     collection = client.get_or_create_collection(
         name=collection_name,
-        metadata={"description": "Contoso Logistics Coding Policies"}
+        metadata={"description": "Contoso Logistics Coding Policies"},
+        **ef_kwargs,
     )
 
     ids = []
@@ -185,12 +198,90 @@ def build_rule_text_lookup(collection: chromadb.Collection) -> dict[str, str]:
     return lookup
 
 
+def policy_pack_fingerprint(path: str | Path = DEFAULT_POLICY_PATH) -> str:
+    """sha256 of the YAML with line endings normalised, so Windows and Linux agree."""
+    raw = Path(path).read_bytes().replace(b"\r\n", b"\n")
+    return hashlib.sha256(raw).hexdigest()
+
+
+def check_unique_rule_ids(policies: list[dict[str, Any]]) -> None:
+    seen: set[str] = set()
+    dupes: set[str] = set()
+    for p in policies:
+        rid = str(p["rule_id"])
+        (dupes if rid in seen else seen).add(rid)
+    if dupes:
+        raise ValueError(f"policy pack has duplicate rule_id(s): {', '.join(sorted(dupes))}")
+
+
+def sync_policy_collection(
+    policy_path: str | Path = DEFAULT_POLICY_PATH,
+    persist_dir: str | Path = DEFAULT_CHROMA_DIR,
+    *,
+    collection_name: str = COLLECTION_NAME,
+    prune_other_collections: bool = True,
+    force: bool = False,
+    embedding_function: Any = None,
+) -> dict[str, Any]:
+    """Make Chroma match the YAML exactly. Returns what it did.
+
+    In sync  = the collection's stored fingerprint equals the YAML's AND its ids equal
+               the YAML's rule ids. Then nothing is touched (no embedding model needed).
+    Otherwise the collection is dropped and rebuilt from the YAML, so rules removed
+    from the YAML disappear from search too (upsert alone would leave them behind).
+    Any other collection in the folder is deleted: this folder holds one index only.
+    """
+    policies = load_policy_pack(policy_path)
+    check_unique_rule_ids(policies)
+    fingerprint = policy_pack_fingerprint(policy_path)
+    yaml_ids = {str(p["rule_id"]) for p in policies}
+    client = get_chroma_client(persist_dir)
+
+    pruned = []
+    if prune_other_collections:
+        for c in client.list_collections():
+            name = c if isinstance(c, str) else c.name
+            if name != collection_name:
+                client.delete_collection(name=name)
+                pruned.append(name)
+
+    reason = "forced" if force else ""
+    if not force:
+        try:
+            ef_kwargs = {"embedding_function": embedding_function} if embedding_function is not None else {}
+            col = client.get_collection(name=collection_name, **ef_kwargs)
+            stored = (col.metadata or {}).get("policy_pack_sha256")
+            chroma_ids = set(col.get(include=[])["ids"])
+            if stored == fingerprint and chroma_ids == yaml_ids:
+                return {"status": "in_sync", "rules": len(yaml_ids), "pruned": pruned}
+            reason = ("fingerprint changed" if stored != fingerprint else "") + \
+                     (" ids differ" if chroma_ids != yaml_ids else "")
+        except Exception:
+            reason = "collection missing"
+
+    col = populate_policy_collection(client, policies, collection_name=collection_name,
+                                     persist_dir=persist_dir, recreate=True,
+                                     embedding_function=embedding_function)
+    col.modify(metadata={"description": "Contoso Logistics Coding Policies",
+                         "policy_pack_sha256": fingerprint})
+    return {"status": "rebuilt", "reason": reason.strip(), "rules": col.count(), "pruned": pruned}
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Load Contoso policies into Chroma vector store")
     parser.add_argument("--policy-file", default=str(DEFAULT_POLICY_PATH), help="Path to policy YAML")
     parser.add_argument("--chroma-dir", default=str(DEFAULT_CHROMA_DIR), help="Persistent Chroma directory")
     parser.add_argument("--recreate", action="store_true", help="Delete and recreate collection")
+    parser.add_argument("--sync", action="store_true",
+                        help="Make Chroma match the YAML (rebuild only if out of date); --recreate forces it")
     args = parser.parse_args()
+
+    if args.sync:
+        out = sync_policy_collection(args.policy_file, args.chroma_dir, force=args.recreate)
+        print(f"Chroma {out['status']}: {out['rules']} rules"
+              + (f" ({out['reason']})" if out.get("reason") else "")
+              + (f"; removed stray collection(s): {', '.join(out['pruned'])}" if out["pruned"] else ""))
+        return
 
     print(f"Loading policies from {args.policy_file}...")
     policies = load_policy_pack(args.policy_file)

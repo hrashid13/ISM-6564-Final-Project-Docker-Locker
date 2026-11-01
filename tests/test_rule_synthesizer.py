@@ -12,6 +12,10 @@ from docker_locker.rule_synthesizer import (
     parse_policy_document,
     verify_semgrep_rule,
 )
+from docker_locker.semgrep_cli import SEMGREP_INSTALL_HINT, SemgrepNotInstalled, find_semgrep
+
+# Verification only means something when real Semgrep runs, so these skip (loudly) without it.
+needs_semgrep = pytest.mark.skipif(find_semgrep() is None, reason="Semgrep not installed: uv tool install semgrep")
 
 SAMPLE_SEMGREP_YAML = """id: ASYNC-001-BLOCKING-WAIT
 message: Avoid blocking Task.Wait() or Task.Result in async methods; use await.
@@ -29,7 +33,10 @@ NON_COMPLIANT_CODE = """public void Process() {
 }"""
 
 
+@needs_semgrep
 def test_verify_semgrep_rule_success():
+    # Also the regression test for the old name check: "Compliant.cs" is a substring of
+    # "NonCompliant.cs", so a correct rule used to count as matching the compliant file too.
     res = verify_semgrep_rule(SAMPLE_SEMGREP_YAML, COMPLIANT_CODE, NON_COMPLIANT_CODE)
     assert res.passed
     assert res.matched_non_compliant
@@ -43,19 +50,23 @@ def test_verify_semgrep_rule_missing_fields():
     assert "Missing required Semgrep field" in res.error_message
 
 
+@needs_semgrep
 def test_verify_semgrep_rule_fails_if_matches_compliant():
-    # Overly broad pattern that matches both
+    # Overly broad pattern that matches both fixtures. (It used to be `pattern: Process`,
+    # which only "matched" under the old regex fallback; real Semgrep matches code
+    # structure, not substrings of method names.)
     broad_yaml = """id: TEST-BROAD
 message: Test message
 severity: ERROR
 languages: [csharp]
-pattern: Process
+pattern: DoWorkAsync()
 """
     res = verify_semgrep_rule(broad_yaml, COMPLIANT_CODE, NON_COMPLIANT_CODE)
     assert not res.passed
     assert res.matched_compliant
 
 
+@needs_semgrep
 def test_verify_semgrep_rule_fails_if_no_match_on_non_compliant():
     # Pattern that matches neither
     irrelevant_yaml = """id: TEST-IRRELEVANT
@@ -84,6 +95,7 @@ class MockRuleGenBackend:
         return RawCompletion(json.dumps(payload), [], "end_turn", 100, 100)
 
 
+@needs_semgrep
 def test_rule_synthesizer_end_to_end(tmp_path):
     audit = AuditLog(tmp_path / "audit.jsonl")
     llm = LLMClient(mode="live", api_key="fake")
@@ -96,32 +108,13 @@ def test_rule_synthesizer_end_to_end(tmp_path):
     assert rule.verified
     assert rule.iterations == 1
 
-    # Test deployment
-    policy_pack = tmp_path / "policy_pack.yml"
-    semgrep_file = tmp_path / "semgrep_rules.yml"
-    chroma_dir = tmp_path / "chroma"
-
-    policy_pack.write_text("version: '1.0'\npolicies: []\n", encoding="utf-8")
-    semgrep_file.write_text("rules: []\n", encoding="utf-8")
-
-    synthesizer.deploy_rule(
-        rule,
-        policy_pack_path=policy_pack,
-        semgrep_rules_path=semgrep_file,
-        chroma_dir=chroma_dir,
-    )
-
-    pack_loaded = yaml.safe_load(policy_pack.read_text(encoding="utf-8"))
-    assert any(p["rule_id"] == "ASYNC-001" for p in pack_loaded["policies"])
-
-    semgrep_loaded = yaml.safe_load(semgrep_file.read_text(encoding="utf-8"))
-    assert any(r["id"] == "ASYNC-001-BLOCKING-WAIT" for r in semgrep_loaded["rules"])
-
-    # Audit events
+    # The synthesizer drafts and tests only; it has no way to deploy (that is the write
+    # server's deploy_rule, behind the rule gate -- see tests/test_rule_gate.py).
+    assert not hasattr(synthesizer, "deploy_rule")
     events = [json.loads(line) for line in (tmp_path / "audit.jsonl").read_text(encoding="utf-8").splitlines()]
     event_types = [e["type"] for e in events]
     assert "rule_synthesized" in event_types
-    assert "rule_deployed" in event_types
+    assert "rule_deployed" not in event_types
 
 
 def test_parse_policy_document_markdown_sections():
@@ -154,6 +147,7 @@ def test_parse_policy_document_numbered_list():
     assert "System.Random" in guidelines[1]["text"]
 
 
+@needs_semgrep
 def test_synthesize_from_document_multi_rules(tmp_path):
     doc_file = tmp_path / "standards.md"
     doc_file.write_text("""# Security Guidelines
@@ -173,3 +167,22 @@ Avoid calling .Wait() on Tasks in async methods.
     rules = synthesizer.synthesize_from_document(doc_file)
     assert len(rules) == 2
     assert all(r.verified for r in rules)
+
+
+def test_without_semgrep_verification_refuses_instead_of_guessing(monkeypatch):
+    import docker_locker.semgrep_cli as cli
+    monkeypatch.setattr(cli, "find_semgrep", lambda: None)
+    with pytest.raises(SemgrepNotInstalled, match="uv tool install semgrep"):
+        verify_semgrep_rule(SAMPLE_SEMGREP_YAML, COMPLIANT_CODE, NON_COMPLIANT_CODE)
+
+
+@needs_semgrep
+def test_invalid_pattern_is_reported_as_a_semgrep_rejection():
+    bad = """id: TEST-BAD
+message: m
+severity: ERROR
+languages: [csharp]
+pattern: "((("
+"""
+    res = verify_semgrep_rule(bad, COMPLIANT_CODE, NON_COMPLIANT_CODE)
+    assert not res.passed and res.error_message

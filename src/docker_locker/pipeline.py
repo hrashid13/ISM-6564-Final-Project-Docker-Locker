@@ -39,6 +39,7 @@ from .llm_client import LLMClient, LLMError, ReplayMiss, SpendCapExceeded
 from .mcp_client import McpStdioBackend, read_server_env, write_server_env
 from .models import Decision
 from .rule_synthesizer import RuleSynthesizer, SynthesizedRule, load_and_parse_document
+from .semgrep_cli import SemgrepNotInstalled, require_semgrep
 from .toolguard import AllowListedToolClient
 
 SCANNER_AGENT = "pipeline_scanner"
@@ -131,7 +132,8 @@ def _run(cfg: RunConfig, *, llm: Optional[LLMClient], input_fn: Callable[[str], 
     output_fn(f"Docker Locker run {audit.run_id}  ({'EVAL: no prompts, no writes' if cfg.eval_mode else 'interactive'})")
 
     read_env = read_server_env(workspace=cfg.workspace, run_id=audit.run_id,
-                               audit_log=cfg.audit_log, chroma_dir=cfg.chroma_dir)
+                               audit_log=cfg.audit_log, chroma_dir=cfg.chroma_dir,
+                               policy_pack=cfg.policy_pack)
     gate_results = []
     with McpStdioBackend.for_module("docker_locker.read_server", env=read_env, cwd=cfg.workspace) as read_mcp:
         # 1-2. scan, through the scanner's own allow-list
@@ -143,7 +145,14 @@ def _run(cfg: RunConfig, *, llm: Optional[LLMClient], input_fn: Callable[[str], 
         alerts = scan["alerts"] if isinstance(scan, dict) else list(scan)
         if cfg.max_alerts:
             alerts = alerts[: cfg.max_alerts]
-        output_fn(f"Scan: {len(alerts)} alert(s){' (truncated by the server)' if isinstance(scan, dict) and scan.get('truncated') else ''}")
+        scanner = scan.get("scanner", "semgrep") if isinstance(scan, dict) else "semgrep"
+        audit.event("scan_source", scanner=scanner, alerts=len(alerts))
+        if scanner != "semgrep":
+            output_fn("WARNING: Semgrep is not installed, so these alerts come from the recorded file "
+                      "data/backup_alerts.json, not a real scan. Rules added with rule-gen will not fire.\n"
+                      "         Install Semgrep with:  uv tool install semgrep   (then open a new terminal)")
+        output_fn(f"Scan: {len(alerts)} alert(s) from {scanner}"
+                  f"{' (truncated by the server)' if isinstance(scan, dict) and scan.get('truncated') else ''}")
 
         # 3. Agent 1. Paths stay project-relative (the run's working folder is the
         #    workspace), so prompts -- and the replay cache keys -- are the same on every machine.
@@ -198,89 +207,116 @@ def _run(cfg: RunConfig, *, llm: Optional[LLMClient], input_fn: Callable[[str], 
 # --------------------------------------------------------------------------- RULE-GEN & DEMO
 
 def run_rule_gen(
-    policy_input: str,
+    policy_input: Optional[str],
     *,
     category: Optional[str] = None,
     workspace: Path | str = ".",
     deploy: bool = True,
+    review_pending: bool = False,
+    reviewer: str = "",
     llm: Optional[LLMClient] = None,
+    input_fn: Callable[[str], str] = input,
     output_fn: Callable[[str], None] = print,
-) -> list[SynthesizedRule]:
-    """Autonomous Semgrep Rule Synthesizer.
+    edit_fn: Optional[Callable[[Path], None]] = None,
+    evidence_target: str = "contoso-sample-C#-files",
+) -> dict[str, Any]:
+    """Policy text (or a .md/.txt file) -> self-tested Semgrep rules -> human rule gate ->
+    deploy_rule over the write MCP server. Nothing reaches the rule book without an A.
 
-    Accepts plain policy text OR a path to a policy document (.md / .txt).
-    Extracts individual guidelines, compiles each to Semgrep AST rules,
-    verifies with positive/negative fixtures, and deploys to policy pack & Chroma.
+    review_pending=True reviews the rules previously skipped into rules/pending/ instead.
+    deploy=False only drafts and shows the rules (no gate, no writes).
     """
+    require_semgrep()  # verification needs the real Semgrep; check before spending on model calls
     ws = Path(workspace).resolve()
-    llm = llm or LLMClient.from_env()
-    audit_path = ws / "logs" / "audit.jsonl"
-    audit = AuditLog(audit_path)
+    previous = Path.cwd()
+    os.chdir(ws)  # relative cache/ledger paths in .env resolve from the project root
+    try:
+        return _run_rule_gen(policy_input, category=category, ws=ws, deploy=deploy,
+                             review_pending=review_pending, reviewer=reviewer or _default_reviewer(),
+                             llm=llm, input_fn=input_fn, output_fn=output_fn, edit_fn=edit_fn,
+                             evidence_target=evidence_target)
+    finally:
+        os.chdir(previous)
 
-    guidelines = load_and_parse_document(policy_input)
-    if not guidelines:
-        guidelines = [{"title": "Custom Guideline", "text": policy_input, "category": category or ""}]
 
-    output_fn("================================================================================")
-    output_fn("  AUTONOMOUS SEMGREP RULE SYNTHESIZER (Neuro-Symbolic Policy-as-Code Engine)")
-    if len(guidelines) > 1:
-        output_fn(f"  Ingesting Multi-Rule Document ({len(guidelines)} guidelines detected)")
-    output_fn("================================================================================")
+def _run_rule_gen(policy_input, *, category, ws: Path, deploy, review_pending, reviewer, llm,
+                  input_fn, output_fn, edit_fn, evidence_target) -> dict[str, Any]:
+    from .rule_gate import (RULE_GATE_AGENT, RULE_GATE_ALLOWED_TOOLS, RuleApprovalGate,
+                            assign_rule_identity, load_pending, render_rule_screen, taken_rule_ids)
 
-    synth = RuleSynthesizer(llm, audit)
-    rules: list[SynthesizedRule] = []
+    audit_log = ws / "logs" / "audit.jsonl"
+    audit = AuditLog(audit_log)
+    policy_pack, semgrep_rules = ws / "rules" / "policy_pack.yml", ws / "rules" / "contoso-csharp-rules.yml"
+    chroma_dir, pending_dir = ws / "data" / "chroma", ws / "rules" / "pending"
+    audit.event("rule_gen_start", review_pending=review_pending, deploy=deploy, reviewer=reviewer)
 
-    for idx, item in enumerate(guidelines, 1):
-        rule_cat = item.get("category") or category
-        if len(guidelines) > 1:
-            output_fn(f"\n--- [{idx}/{len(guidelines)}] Guideline: {item.get('title', 'Policy')} ---")
-        output_fn(f"Input Policy Requirement:\n  \"{item['text'].strip()}\"\n")
-        if rule_cat:
-            output_fn(f"Category: {rule_cat.upper()}")
+    output_fn(_RULE_BANNER)
+    pending_files: dict[str, Path] = {}
+    if review_pending:
+        loaded = load_pending(pending_dir)
+        rules = [r for _, r in loaded]
+        pending_files = {r.rule_id: f for f, r in loaded}
+        output_fn(f"  Reviewing {len(rules)} pending rule(s) from {pending_dir.relative_to(ws).as_posix()}")
+    else:
+        if not policy_input:
+            raise ValueError("give --policy or --file (or --review-pending)")
+        llm = llm or LLMClient.from_env()
+        guidelines = load_and_parse_document(policy_input) or [
+            {"title": "Custom Guideline", "text": policy_input, "category": category or ""}]
+        output_fn(f"  {len(guidelines)} guideline(s) to compile")
+        synth = RuleSynthesizer(llm, audit)
+        taken = taken_rule_ids(policy_pack, pending_dir)
+        rules = []
+        for i, item in enumerate(guidelines, 1):
+            rule_cat = item.get("category") or category
+            output_fn(f"  [{i}/{len(guidelines)}] {item.get('title', 'Policy')}: drafting and self-testing with Semgrep...")
+            rule = assign_rule_identity(synth.synthesize(item["text"], category=rule_cat), taken, rule_cat)
+            rules.append(rule)
+            output_fn(f"        -> {rule.rule_id}: " + ("passed" if rule.verified else f"FAILED ({rule.verification_error})")
+                      + f" after {rule.iterations} attempt(s)")
 
-        output_fn("-> Compiling policy text into AST Semgrep YAML rule for C#...")
-        rule = synth.synthesize(item["text"], category=rule_cat)
-        rules.append(rule)
+    results = []
+    if not rules:
+        output_fn("  Nothing to review.")
+    elif not deploy:
+        from .rule_gate import find_matches
+        for i, r in enumerate(rules, 1):
+            ev, err = find_matches(r, ws, evidence_target)
+            output_fn(render_rule_screen(r, ev, err, evidence_target, i, len(rules)))
+        output_fn("  --no-deploy: nothing was reviewed or written.")
+    else:
+        secret = new_secret()
+        env = write_server_env(secret=secret, run_id=audit.run_id, audit_log=audit_log,
+                               tickets_dir=ws / "simulated_tickets", policy_pack=policy_pack,
+                               semgrep_rules=semgrep_rules, chroma_dir=chroma_dir)
+        with McpStdioBackend.for_module("docker_locker.write_server", env=env, cwd=ws) as write_mcp:
+            gate_kwargs: dict[str, Any] = {} if edit_fn is None else {"edit_fn": edit_fn}
+            gate = RuleApprovalGate(
+                AllowListedToolClient(RULE_GATE_AGENT, write_mcp, RULE_GATE_ALLOWED_TOOLS, audit),
+                secret=secret, reviewer=reviewer, audit=audit, workspace=ws, pending_dir=pending_dir,
+                evidence_target=evidence_target, input_fn=input_fn, output_fn=output_fn, **gate_kwargs)
+            for i, r in enumerate(rules, 1):
+                res = gate.review(r, index=i, total=len(rules))
+                results.append(res)
+                # a pending rule that was decided (deployed or rejected) leaves the queue
+                done = res.decision == "rejected" or res.deploy_status == "deployed"
+                if review_pending and done and r.rule_id in pending_files:
+                    pending_files[r.rule_id].unlink(missing_ok=True)
 
-        output_fn(f"\n[Synthesized Specification]")
-        output_fn(f"  Rule ID        : {rule.rule_id}")
-        output_fn(f"  Semgrep ID     : {rule.semgrep_rule_id}")
-        output_fn(f"  Category       : {rule.category}")
-        output_fn(f"  Title          : {rule.title}")
-        output_fn(f"  Rule Text      : {rule.rule_text}")
+    count = lambda f: sum(1 for x in results if f(x))
+    summary = {"rules": len(rules), "verified": sum(1 for r in rules if r.verified),
+               "deployed": count(lambda x: x.deploy_status == "deployed"),
+               "rejected": count(lambda x: x.decision == "rejected"),
+               "skipped": count(lambda x: x.decision == "skipped"),
+               "refused": count(lambda x: x.deploy_status in ("refused", "error"))}
+    audit.event("rule_gen_end", **summary)
+    output_fn("\nRule summary: " + ", ".join(f"{k}={v}" for k, v in summary.items()))
+    return {"run_id": audit.run_id, "summary": summary, "rules": rules, "results": results}
 
-        output_fn(f"\n[Generated Test Fixtures]")
-        output_fn("  Compliant Example (Negative Test):")
-        for l in rule.compliant_example.strip().splitlines():
-            output_fn(f"    {l}")
-        output_fn("  Non-Compliant Example (Positive Test):")
-        for l in rule.non_compliant_example.strip().splitlines():
-            output_fn(f"    {l}")
 
-        output_fn(f"\n[Generated Semgrep YAML]")
-        for l in rule.semgrep_yaml.strip().splitlines():
-            output_fn(f"    {l}")
-
-        output_fn(f"\n[Self-Testing & Verification]")
-        if rule.verified:
-            output_fn(f"  [PASS] Verified against test fixtures in {rule.iterations} iteration(s)!")
-            output_fn("         - Non-compliant fixture triggered alert: YES")
-            output_fn("         - Compliant fixture triggered alert:     NO (zero false positives)")
-        else:
-            output_fn(f"  [WARN] Rule generated but fixture verification was inconclusive.")
-
-        if deploy:
-            output_fn(f"\n-> Deploying verified rule to active policy pack & Chroma DB...")
-            synth.deploy_rule(
-                rule,
-                policy_pack_path=ws / "rules" / "policy_pack.yml",
-                semgrep_rules_path=ws / "rules" / "contoso-csharp-rules.yml",
-                chroma_dir=ws / "data" / "chroma",
-            )
-            output_fn("  [DONE] Rule deployed and ready for live PR scans.")
-
-    output_fn("================================================================================\n")
-    return rules
+_RULE_BANNER = """================================================================================
+  RULE GENERATION: plain-English policy -> Semgrep rule -> human review -> rule book
+================================================================================"""
 
 
 def run_demo(
@@ -302,7 +338,8 @@ def run_demo(
     output_fn(">>> PART 1: Addressing the Differentiation Challenge (Autonomous Rule Synthesis)")
     output_fn("Instead of tedious manual Semgrep rule authoring, a security lead submits a plain-English standard:\n")
     demo_policy = "Never log sensitive customer personally identifiable information (PII) or plaintext credit card numbers in logs; sanitize before calling ILogger."
-    run_rule_gen(demo_policy, category="SECURITY", workspace=ws, deploy=True, llm=llm, output_fn=output_fn)
+    run_rule_gen(demo_policy, category="SECURITY", workspace=ws, deploy=True, llm=llm, reviewer=reviewer,
+                 input_fn=input_fn, output_fn=output_fn)
 
     output_fn(">>> PART 2: Production PR Security & Quality Scan")
     output_fn("Now scanning an incoming Pull Request diff: 'pr_payment_update.diff'...")
@@ -341,11 +378,13 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--max-alerts", type=int, help="only process the first N alerts (for quick tries)")
 
     # 2. rule-gen
-    rg = sub.add_parser("rule-gen", help="synthesize and verify a Semgrep rule from a natural language policy")
+    rg = sub.add_parser("rule-gen", help="draft Semgrep rules from plain-English policy, then review each one")
     rg.add_argument("--policy", help="plain-English coding guideline or security policy text")
     rg.add_argument("--file", help="path to a markdown or text file containing the policy")
     rg.add_argument("--category", choices=["SECURITY", "BUG_RISK", "STYLE"], help="policy category")
-    rg.add_argument("--no-deploy", action="store_true", help="do not write to active rulebooks or Chroma")
+    rg.add_argument("--review-pending", action="store_true", help="review rules skipped earlier (rules/pending/)")
+    rg.add_argument("--reviewer", default="", help="name recorded on approvals (default: your login)")
+    rg.add_argument("--no-deploy", action="store_true", help="only draft and show the rules; no review, no writes")
     rg.add_argument("--workspace", default=".", help="project root (default: current folder)")
 
     # 3. demo
@@ -361,12 +400,16 @@ def main(argv: Optional[list[str]] = None) -> int:
 
     if args.command == "rule-gen":
         policy_input = args.file if args.file else args.policy
-        if not policy_input:
-            print("Error: Provide either --policy \"...\" or --file <path>.", file=sys.stderr)
+        if not policy_input and not args.review_pending:
+            print("Error: Provide --policy \"...\", --file <path>, or --review-pending.", file=sys.stderr)
             return 1
         try:
             run_rule_gen(policy_input, category=args.category, workspace=args.workspace,
-                         deploy=not args.no_deploy)
+                         deploy=not args.no_deploy, review_pending=args.review_pending,
+                         reviewer=args.reviewer)
+        except SemgrepNotInstalled as exc:
+            print(f"\n{exc}", file=sys.stderr)
+            return 5
         except ReplayMiss as exc:
             print(f"\nReplay cache miss: {exc}\nRe-record with LOCKER_LLM_MODE=record (needs an API key).", file=sys.stderr)
             return 2
@@ -378,6 +421,9 @@ def main(argv: Optional[list[str]] = None) -> int:
     if args.command == "demo":
         try:
             run_demo(workspace=args.workspace, reviewer=args.reviewer)
+        except SemgrepNotInstalled as exc:
+            print(f"\n{exc}", file=sys.stderr)
+            return 5
         except ReplayMiss as exc:
             print(f"\nReplay cache miss: {exc}\nRe-record with LOCKER_LLM_MODE=record (needs an API key).", file=sys.stderr)
             return 2

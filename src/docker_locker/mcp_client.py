@@ -161,19 +161,23 @@ class McpStdioBackend:
 
 
 def read_server_env(*, workspace: str | Path, run_id: str, audit_log: str | Path,
-                    chroma_dir: str | Path = "data/chroma") -> dict[str, str]:
+                    chroma_dir: str | Path = "data/chroma",
+                    policy_pack: str | Path = "rules/policy_pack.yml") -> dict[str, str]:
     """Environment for the read server process. No secret: this server only reads."""
     return {
         "LOCKER_WORKSPACE": str(workspace),
         "LOCKER_RUN_ID": run_id,
         "LOCKER_AUDIT_LOG": str(audit_log),
         "LOCKER_CHROMA_DIR": str(chroma_dir),
+        "LOCKER_POLICY_PACK": str(policy_pack),
     }
 
 
 def write_server_env(*, secret: str, run_id: str, audit_log: str | Path,
                      tickets_dir: str | Path = "simulated_tickets",
                      policy_pack: str | Path = "rules/policy_pack.yml",
+                     semgrep_rules: str | Path = "rules/contoso-csharp-rules.yml",
+                     chroma_dir: str | Path = "data/chroma",
                      disable_approval_check: bool = False) -> dict[str, str]:
     """Environment for the write server process. The secret travels only here."""
     from .approval import SECRET_ENV
@@ -184,6 +188,8 @@ def write_server_env(*, secret: str, run_id: str, audit_log: str | Path,
         "LOCKER_AUDIT_LOG": str(audit_log),
         "LOCKER_TICKETS_DIR": str(tickets_dir),
         "LOCKER_POLICY_PACK": str(policy_pack),
+        "LOCKER_SEMGREP_RULES": str(semgrep_rules),
+        "LOCKER_CHROMA_DIR": str(chroma_dir),
     }
     if disable_approval_check:
         env["LOCKER_DISABLE_APPROVAL_CHECK"] = "1"

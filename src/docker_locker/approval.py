@@ -82,3 +82,49 @@ def write_issue_arguments(ticket: Ticket, approved_by: str, secret: str) -> dict
     """What the gate sends to write_issue after the reviewer types Y."""
     fields = canonical_fields(ticket.model_dump())
     return {**fields, "approved_by": approved_by, "approval_token": sign(secret, fields, approved_by)}
+
+
+# --------------------------------------------------------------------------- rules
+# Same idea for generated Semgrep rules: the rule gate signs the exact rule the reviewer
+# approved, and the write server's deploy_rule refuses anything else. A different prefix
+# ("APPROVED-RULE") means a ticket approval can never be replayed as a rule approval.
+
+RULE_FIELDS = (
+    "rule_id",
+    "semgrep_rule_id",
+    "category",
+    "title",
+    "rule_text",
+    "compliant_example",
+    "non_compliant_example",
+    "semgrep_yaml",
+)
+
+
+def canonical_rule_fields(fields: Mapping[str, Any]) -> dict[str, str]:
+    out = {name: str(fields.get(name) or "") for name in RULE_FIELDS}
+    out["category"] = out["category"].upper()
+    return out
+
+
+def rule_content_hash(fields: Mapping[str, Any]) -> str:
+    canon = json.dumps(canonical_rule_fields(fields), sort_keys=True, ensure_ascii=False,
+                       separators=(",", ":"))
+    return hashlib.sha256(canon.encode("utf-8")).hexdigest()
+
+
+def sign_rule(secret: str, fields: Mapping[str, Any], approved_by: str) -> str:
+    msg = f"APPROVED-RULE|{approved_by}|{rule_content_hash(fields)}".encode("utf-8")
+    return hmac.new(secret.encode("utf-8"), msg, hashlib.sha256).hexdigest()
+
+
+def verify_rule(secret: Optional[str], fields: Mapping[str, Any], approved_by: str, token: str) -> bool:
+    if not secret or not token:
+        return False
+    return hmac.compare_digest(sign_rule(secret, fields, approved_by), str(token))
+
+
+def deploy_rule_arguments(fields: Mapping[str, Any], approved_by: str, secret: str) -> dict[str, Any]:
+    """What the rule gate sends to deploy_rule after the reviewer types A."""
+    canon = canonical_rule_fields(fields)
+    return {**canon, "approved_by": approved_by, "approval_token": sign_rule(secret, canon, approved_by)}

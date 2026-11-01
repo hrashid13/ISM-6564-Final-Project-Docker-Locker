@@ -126,27 +126,45 @@ def run_semgrep_scan(
 ) -> list[dict[str, Any]]:
     """Runs Semgrep scan on target_path or falls back to backup alerts.
     If diff_path is provided, keeps only alerts on modified lines."""
+    return run_semgrep_scan_with_source(target_path, diff_path, rules_path, backup_alerts_path)[0]
+
+
+def run_semgrep_scan_with_source(
+    target_path: str | Path,
+    diff_path: Optional[str | Path] = None,
+    rules_path: str | Path = DEFAULT_RULES_PATH,
+    backup_alerts_path: str | Path = DEFAULT_BACKUP_ALERTS_PATH,
+) -> tuple[list[dict[str, Any]], str]:
+    """Same as run_semgrep_scan, plus where the alerts came from: "semgrep" or
+    "backup_alerts". The backup file is used ONLY when Semgrep is missing or fails;
+    a clean scan (zero results) is a real answer, not a reason to show recorded alerts."""
+    from .semgrep_cli import find_semgrep
+
     target_str = str(target_path).replace("\\", "/")
     raw_results: list[dict[str, Any]] = []
+    source = "backup_alerts"
 
-    semgrep_bin = shutil.which("semgrep")
+    semgrep_bin = find_semgrep()
     if semgrep_bin and Path(rules_path).exists():
         try:
             cmd = [
                 semgrep_bin,
                 "--config", str(rules_path),
-                "--json",
+                "--json", "--metrics=off", "--disable-version-check", "--quiet",
                 str(target_path),
             ]
-            proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+            # stdin=DEVNULL: never let Semgrep inherit the MCP server's stdin (the protocol pipe)
+            proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8",
+                                  stdin=subprocess.DEVNULL, check=False, timeout=180)
             if proc.stdout.strip():
                 data = json.loads(proc.stdout)
                 raw_results = data.get("results", [])
+                source = "semgrep"
         except Exception:
             raw_results = []
 
-    # Fallback to backup alerts if semgrep not available or produced no results
-    if not raw_results and Path(backup_alerts_path).exists():
+    # Fallback to backup alerts only if Semgrep is unavailable or failed to run
+    if source != "semgrep" and Path(backup_alerts_path).exists():
         try:
             data = json.loads(Path(backup_alerts_path).read_text(encoding="utf-8"))
             all_alerts = data.get("results", [])
@@ -185,9 +203,9 @@ def run_semgrep_scan(
             else:
                 # File not modified in this diff; ignore alert
                 pass
-        return filtered
+        return filtered, source
 
-    return normalized
+    return normalized, source
 
 
 # ---------------------------------------------------------------------------

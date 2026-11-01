@@ -11,27 +11,25 @@ Workflow:
      - Positive test: Non-compliant snippet MUST trigger the rule.
      - Negative test: Compliant snippet MUST NOT trigger the rule.
      If verification fails, the error is fed back to the agent for self-correction.
-  4. Deployment: Appends the verified rule to rules/contoso-csharp-rules.yml,
-     adds the policy to rules/policy_pack.yml, and updates the Chroma vector store.
+  4. Deployment is NOT done here. A human reviews each rule in the rule gate
+     (rule_gate.py); only an approved rule is sent to the write MCP server's deploy_rule
+     tool, which re-checks it, appends it to both YAML files and rebuilds Chroma.
 """
 from __future__ import annotations
 
 import json
 import os
 import re
-import shutil
-import subprocess
-import tempfile
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Optional
 
 import yaml
 
 from .audit import AuditLog
-from .chroma_loader import populate_policy_collection
 from .llm_client import LLMClient
 from .models import Category
+from .semgrep_cli import SemgrepError, error_messages, require_semgrep, run_semgrep, scratch_dir
 
 _FENCE_RE = re.compile(r"^```(?:json|yaml|yml)?\s*|\s*```$", re.IGNORECASE)
 
@@ -52,6 +50,10 @@ You must produce:
    severity: ERROR | WARNING | INFO
    languages: [csharp]
    patterns: ... (or pattern: ...)
+
+Test fixtures: compliant_example and non_compliant_example must each be a COMPLETE C# file
+(using directives, a namespace, a class and a method), because they are run through the
+real Semgrep parser exactly as written.
 
 Semgrep C# Pattern Guidelines:
 - Use metavariables ($VAR, $EXPR, $TYPE) for dynamic names.
@@ -79,6 +81,7 @@ class VerificationResult:
     matched_non_compliant: bool
     matched_compliant: bool
     error_message: str = ""
+    verifier: str = "semgrep"  # the only verifier: real Semgrep, never an approximation
 
 
 @dataclass
@@ -94,6 +97,12 @@ class SynthesizedRule:
     verified: bool
     iterations: int
     raw_yaml_dict: dict[str, Any]
+    verification_error: str = ""
+    source_policy: str = ""
+    # What the model suggested before code assigned the real ids (shown on the gate screen)
+    proposed_rule_id: str = ""
+    proposed_semgrep_rule_id: str = ""
+    notes: list[str] = field(default_factory=list)
 
 
 def parse_policy_document(content: str) -> list[dict[str, str]]:
@@ -174,6 +183,17 @@ def load_and_parse_document(target: Path | str) -> list[dict[str, str]]:
     return parse_policy_document(str(target))
 
 
+def _unwrap_rule_yaml(text: str) -> str:
+    """Models often wrap one rule as `rules: [ ... ]`; unwrap a single-rule list."""
+    try:
+        data = yaml.safe_load(text or "")
+    except yaml.YAMLError:
+        return text or ""
+    if isinstance(data, dict) and isinstance(data.get("rules"), list) and len(data["rules"]) == 1:
+        return yaml.safe_dump(data["rules"][0], sort_keys=False)
+    return text or ""
+
+
 def _clean_json_response(raw_text: str) -> dict[str, Any]:
     cleaned = _FENCE_RE.sub("", raw_text.strip())
     # Find outermost { }
@@ -184,35 +204,14 @@ def _clean_json_response(raw_text: str) -> dict[str, Any]:
     return json.loads(cleaned)
 
 
-def _pattern_matches_text(pattern: str, text: str) -> bool:
-    """Fallback pattern matcher for AST/code when semgrep binary is not in PATH."""
-    pat = pattern.strip()
-    if pat.startswith("..."):
-        pat = pat.lstrip(".").strip()
-    # Replace Semgrep metavariables ($VAR, $EXPR, ...) with expression matchers
-    regex_pat = re.escape(pat)
-    regex_pat = re.sub(r"\\\$[A-Z0-9_]+", lambda _: r"[a-zA-Z0-9_.]+(?:\([^)]*\))?", regex_pat)
-    regex_pat = regex_pat.replace(r"\.\.\.", r"[\s\S]*?")
-    regex_pat = regex_pat.replace(r"\ ", r"\s*")
-    regex_pat = regex_pat.replace(r"\	", r"\s*")
-    try:
-        if re.search(regex_pat, text, re.IGNORECASE):
-            return True
-    except Exception:
-        pass
-    # Token-based AST approximation
-    tokens = [t for t in re.split(r"[^\w.]+", pat) if t and not t.startswith("$") and len(t) > 2]
-    if tokens and all(t.lower() in text.lower() for t in tokens):
-        return True
-    return False
-
-
 def verify_semgrep_rule(
     rule_yaml_str: str,
     compliant_code: str,
     non_compliant_code: str,
 ) -> VerificationResult:
-    """Verifies that rule_yaml matches non_compliant_code and rejects compliant_code."""
+    """Run the REAL Semgrep: the rule must flag non_compliant_code and must not flag
+    compliant_code. There is no approximate fallback; without Semgrep this raises
+    SemgrepNotInstalled, so nothing can be called "verified" that Semgrep never ran."""
     try:
         rule_dict = yaml.safe_load(rule_yaml_str)
         if not isinstance(rule_dict, dict):
@@ -223,84 +222,38 @@ def verify_semgrep_rule(
     except Exception as exc:
         return VerificationResult(False, False, False, f"YAML syntax error: {exc}")
 
-    semgrep_bin = shutil.which("semgrep")
-    if semgrep_bin:
-        # Run real Semgrep binary against temporary files
-        with tempfile.TemporaryDirectory() as tmpdir:
-            tmppath = Path(tmpdir)
-            rules_doc = {"rules": [rule_dict]}
-            rules_file = tmppath / "rule.yml"
-            rules_file.write_text(yaml.safe_dump(rules_doc), encoding="utf-8")
+    require_semgrep()
+    with scratch_dir("verify-") as tmppath:
+        rules_file = tmppath / "rule.yml"
+        rules_file.write_text(yaml.safe_dump({"rules": [rule_dict]}), encoding="utf-8")
+        fixtures = tmppath / "fixtures"
+        fixtures.mkdir()
+        (fixtures / "NonCompliant.cs").write_text(non_compliant_code, encoding="utf-8")
+        (fixtures / "Compliant.cs").write_text(compliant_code, encoding="utf-8")
+        try:
+            data = run_semgrep(rules_file, [fixtures])
+        except SemgrepError as exc:
+            return VerificationResult(False, False, False, f"Semgrep could not run the rule: {exc}")
 
-            bad_file = tmppath / "NonCompliant.cs"
-            bad_file.write_text(non_compliant_code, encoding="utf-8")
-
-            good_file = tmppath / "Compliant.cs"
-            good_file.write_text(compliant_code, encoding="utf-8")
-
-            try:
-                proc = subprocess.run(
-                    [semgrep_bin, "--config", str(rules_file), "--json", str(tmppath)],
-                    capture_output=True,
-                    text=True,
-                    check=False,
-                )
-                if proc.stdout.strip():
-                    data = json.loads(proc.stdout)
-                    results = data.get("results", [])
-                    matched_bad = any("NonCompliant.cs" in r.get("path", "") for r in results)
-                    matched_good = any("Compliant.cs" in r.get("path", "") for r in results)
-                    passed = matched_bad and not matched_good
-                    err = ""
-                    if not matched_bad:
-                        err += "Rule failed to trigger on non-compliant example. "
-                    if matched_good:
-                        err += "Rule falsely triggered on compliant example. "
-                    return VerificationResult(passed, matched_bad, matched_good, err.strip())
-            except Exception:
-                pass  # Fall through to AST/pattern verification
-
-    # Deterministic pattern-based verification
-    patterns_to_check = []
-    not_patterns = []
-    if "pattern" in rule_dict and isinstance(rule_dict["pattern"], str):
-        patterns_to_check.append(rule_dict["pattern"])
-    if "pattern-not" in rule_dict and isinstance(rule_dict["pattern-not"], str):
-        not_patterns.append(rule_dict["pattern-not"])
-    if "patterns" in rule_dict and isinstance(rule_dict["patterns"], list):
-        for item in rule_dict["patterns"]:
-            if isinstance(item, dict):
-                if "pattern" in item:
-                    patterns_to_check.append(item["pattern"])
-                if "pattern-not" in item:
-                    not_patterns.append(item["pattern-not"])
-    if "pattern-either" in rule_dict and isinstance(rule_dict["pattern-either"], list):
-        for item in rule_dict["pattern-either"]:
-            if isinstance(item, dict) and "pattern" in item:
-                patterns_to_check.append(item["pattern"])
-
-    if not patterns_to_check:
-        # Generic pattern container check
-        patterns_to_check.append(str(rule_dict))
-
-    matched_bad = any(_pattern_matches_text(p, non_compliant_code) for p in patterns_to_check)
-    if not_patterns and any(_pattern_matches_text(p, non_compliant_code) for p in not_patterns):
-        matched_bad = False
-
-    matched_good = any(_pattern_matches_text(p, compliant_code) for p in patterns_to_check)
-    if not_patterns and any(_pattern_matches_text(p, compliant_code) for p in not_patterns):
-        matched_good = False
-
-    passed = matched_bad and not matched_good
+    rule_errors = error_messages(data)  # invalid patterns, or fixtures Semgrep could not parse
+    # Compare file NAMES exactly: "Compliant.cs" is a substring of "NonCompliant.cs".
+    hit_files = {Path(r.get("path", "")).name for r in data.get("results", [])}
+    matched_bad = "NonCompliant.cs" in hit_files
+    matched_good = "Compliant.cs" in hit_files
+    if rule_errors and not data.get("results"):
+        return VerificationResult(False, False, False, "Semgrep rejected the rule: " + "; ".join(rule_errors[:3]))
     err = ""
     if not matched_bad:
         err += "Rule failed to trigger on non-compliant example. "
     if matched_good:
         err += "Rule falsely triggered on compliant example. "
-    return VerificationResult(passed, matched_bad, matched_good, err.strip())
+    return VerificationResult(matched_bad and not matched_good, matched_bad, matched_good, err.strip())
 
 
 class RuleSynthesizer:
+    """Drafts and self-tests rules. It cannot deploy them: that is the write server's
+    deploy_rule tool, reached only through the rule gate after a human approves."""
+
     def __init__(self, llm: LLMClient, audit: AuditLog, max_refinements: int = 2):
         self.llm = llm
         self.audit = audit
@@ -313,7 +266,7 @@ class RuleSynthesizer:
         compliant_hint: Optional[str] = None,
         non_compliant_hint: Optional[str] = None,
     ) -> SynthesizedRule:
-        """Synthesizes, tests, and refines a Semgrep rule from natural language."""
+        """Synthesizes, tests (real Semgrep) and refines a rule from natural language."""
         user_prompt = f"Please synthesize an AST Semgrep rule for the following policy guideline:\n\n{policy_text.strip()}"
         if category:
             user_prompt += f"\nCategory: {category.upper()}"
@@ -326,25 +279,30 @@ class RuleSynthesizer:
         iterations = 0
         rule_data: dict[str, Any] = {}
         verified = False
+        last_error = ""
 
         for attempt in range(self.max_refinements + 1):
             iterations += 1
             response = self.llm.complete(messages, system=RULE_SYNTHESIZER_SYSTEM_PROMPT)
             raw_text = response.text
-            rule_data = _clean_json_response(raw_text)
-
-            v_res = verify_semgrep_rule(
-                rule_data.get("semgrep_yaml", ""),
-                rule_data.get("compliant_example", ""),
-                rule_data.get("non_compliant_example", ""),
-            )
+            try:
+                rule_data = _clean_json_response(raw_text)
+                v_res = verify_semgrep_rule(
+                    _unwrap_rule_yaml(rule_data.get("semgrep_yaml", "")),
+                    rule_data.get("compliant_example", ""),
+                    rule_data.get("non_compliant_example", ""),
+                )
+            except (json.JSONDecodeError, AttributeError) as exc:
+                v_res = VerificationResult(False, False, False, f"Response was not the JSON object asked for: {exc}")
 
             if v_res.passed:
                 verified = True
+                last_error = ""
                 break
+            last_error = v_res.error_message
 
             if attempt < self.max_refinements:
-                messages.append({"role": "assistant", "content": raw_text})
+                messages.append({"role": "assistant", "content": raw_text or "(empty)"})
                 messages.append({
                     "role": "user",
                     "content": (
@@ -356,19 +314,27 @@ class RuleSynthesizer:
                     ),
                 })
 
-        yaml_dict = yaml.safe_load(rule_data.get("semgrep_yaml", "{}")) or {}
+        semgrep_yaml = _unwrap_rule_yaml(str(rule_data.get("semgrep_yaml", "")))
+        try:
+            yaml_dict = yaml.safe_load(semgrep_yaml) or {}
+            if not isinstance(yaml_dict, dict):
+                yaml_dict = {}
+        except yaml.YAMLError:
+            yaml_dict = {}
         synthesized = SynthesizedRule(
             rule_id=str(rule_data.get("rule_id", "CUSTOM-001")),
             semgrep_rule_id=str(rule_data.get("semgrep_rule_id", "CUSTOM-001-RULE")),
             category=str(rule_data.get("category", category or "BUG_RISK")).upper(),
             title=str(rule_data.get("title", "Custom Guideline")),
             rule_text=str(rule_data.get("rule_text", policy_text)),
-            semgrep_yaml=str(rule_data.get("semgrep_yaml", "")),
+            semgrep_yaml=semgrep_yaml,
             compliant_example=str(rule_data.get("compliant_example", "")),
             non_compliant_example=str(rule_data.get("non_compliant_example", "")),
             verified=verified,
             iterations=iterations,
             raw_yaml_dict=yaml_dict,
+            verification_error=last_error,
+            source_policy=policy_text.strip(),
         )
 
         self.audit.event(
@@ -378,68 +344,11 @@ class RuleSynthesizer:
             category=synthesized.category,
             verified=verified,
             iterations=iterations,
+            verifier="semgrep",
+            error=last_error[:300],
         )
 
         return synthesized
-
-    def deploy_rule(
-        self,
-        rule: SynthesizedRule,
-        *,
-        policy_pack_path: Path | str = "rules/policy_pack.yml",
-        semgrep_rules_path: Path | str = "rules/contoso-csharp-rules.yml",
-        chroma_dir: Path | str = "data/chroma",
-    ) -> None:
-        """Appends the synthesized rule to active rulebooks and updates the vector DB."""
-        # 1. Update policy pack YAML
-        p_path = Path(policy_pack_path)
-        if p_path.exists():
-            pack_data = yaml.safe_load(p_path.read_text(encoding="utf-8")) or {}
-        else:
-            pack_data = {"version": "1.0", "policies": []}
-
-        policies = pack_data.setdefault("policies", [])
-        # Avoid duplicate rule_ids
-        policies = [p for p in policies if p.get("rule_id") != rule.rule_id]
-        policies.append({
-            "rule_id": rule.rule_id,
-            "category": rule.category,
-            "title": rule.title,
-            "rule_text": rule.rule_text,
-            "compliant_example": rule.compliant_example,
-            "non_compliant_example": rule.non_compliant_example,
-            "semgrep_rule_id": rule.semgrep_rule_id,
-        })
-        pack_data["policies"] = policies
-        p_path.write_text(yaml.safe_dump(pack_data, sort_keys=False), encoding="utf-8")
-
-        # 2. Update Semgrep rules YAML
-        s_path = Path(semgrep_rules_path)
-        if s_path.exists():
-            s_data = yaml.safe_load(s_path.read_text(encoding="utf-8")) or {}
-        else:
-            s_data = {"rules": []}
-
-        s_rules = s_data.setdefault("rules", [])
-        s_rules = [r for r in s_rules if r.get("id") != rule.semgrep_rule_id]
-        s_rules.append(rule.raw_yaml_dict)
-        s_data["rules"] = s_rules
-        s_path.write_text(yaml.safe_dump(s_data, sort_keys=False), encoding="utf-8")
-
-        # 3. Update Chroma vector database
-        try:
-            populate_policy_collection(
-                policies=policies,
-                persist_dir=chroma_dir,
-            )
-        except Exception as exc:
-            self.audit.event("chroma_sync_error", error=str(exc))
-
-        self.audit.event(
-            "rule_deployed",
-            rule_id=rule.rule_id,
-            semgrep_rule_id=rule.semgrep_rule_id,
-        )
 
     def synthesize_from_document(
         self,
@@ -457,20 +366,3 @@ class RuleSynthesizer:
             )
             rules.append(rule)
         return rules
-
-    def deploy_rules(
-        self,
-        rules: list[SynthesizedRule],
-        *,
-        policy_pack_path: Path | str = "rules/policy_pack.yml",
-        semgrep_rules_path: Path | str = "rules/contoso-csharp-rules.yml",
-        chroma_dir: Path | str = "data/chroma",
-    ) -> None:
-        """Deploys multiple synthesized rules to policy pack, semgrep rules, and Chroma."""
-        for rule in rules:
-            self.deploy_rule(
-                rule,
-                policy_pack_path=policy_pack_path,
-                semgrep_rules_path=semgrep_rules_path,
-                chroma_dir=chroma_dir,
-            )
