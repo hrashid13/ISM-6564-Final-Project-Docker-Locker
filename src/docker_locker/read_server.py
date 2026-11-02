@@ -29,6 +29,7 @@ Rules checked in code, inside the tools (Week 8, Control 1):
 """
 from __future__ import annotations
 
+import inspect
 import os
 from pathlib import Path
 from typing import Any, Callable, Optional
@@ -186,7 +187,6 @@ def build_server(cfg: Optional[ReadServerConfig] = None):
         """
         return run_semgrep_scan_impl(cfg, target_path, diff_path)
 
-    @mcp.tool()
     def query_policies(query: Optional[str] = None, category: Optional[str] = None,
                        rule_id: Optional[str] = None, n_results: int = 3) -> list[dict[str, Any]]:
         """Search Contoso's coding rule book and return the matching rules.
@@ -205,6 +205,9 @@ def build_server(cfg: Optional[ReadServerConfig] = None):
         """
         return query_policies_impl(cfg, query=query, category=category, rule_id=rule_id,
                                    n_results=n_results)
+
+    query_policies.__doc__ = inspect.cleandoc(query_policies.__doc__ or "") + "\n"
+    mcp.tool()(query_policies)
 
     return mcp
 
