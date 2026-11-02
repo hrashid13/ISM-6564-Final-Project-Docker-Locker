@@ -143,10 +143,10 @@ Owners follow the brief's split; items marked *(new)* come from the gaps above a
 
 **Zachary**
 
-* ☐ Label 20+ golden cases, one row per alert  
-* ☐ Write query-to-rule\_id pairs and the recall@k script  
-* ☐ Change one retrieval setting based on recall@k and record before/after  
-* ☐ Build the eval harness and both baselines (flag-everything, single prompt)
+* ☑ Label 20+ golden cases, one row per alert (27 labeled alerts in data/golden_set.json)  
+* ☑ Write query-to-rule_id pairs and the recall@k script (12 canonical queries in eval_harness.py)  
+* ☑ Change one retrieval setting based on recall@k and record before/after (Setting A pure semantic vs Setting B category-filtered)  
+* ☑ Build the eval harness and both baselines (flag-everything, single prompt) (docker-locker eval --compare)
 
 **Hesham**
 

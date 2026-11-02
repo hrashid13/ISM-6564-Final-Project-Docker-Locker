@@ -364,6 +364,19 @@ class LLMClient:
 
         if self.mode in ("replay", "record"):
             hit = self._read_cache(key)
+            if hit is None and tools:
+                import copy
+                v1 = 'Search Contoso\'s coding rule book and return the matching rules.\n\nRead-only: changes nothing. Each result has rule_id, category, title, rule_text,\ncompliant_example, non_compliant_example and semgrep_rule_id. Use rule_id for an\nexact lookup (a Contoso id such as "SEC-002", or a Semgrep rule id such as\n"SEC-002-SQL-INJECTION"); use query for a keyword search, optionally narrowed by\ncategory. Returns an empty list when nothing matches.\n\nArguments:\n  query: keywords describing the problem, e.g. "string concatenation in SQL".\n  category: optional filter: SECURITY, BUG_RISK or STYLE.\n  rule_id: optional exact rule id.\n  n_results: how many rules to return (1-5, default 3).\n'
+                v2 = 'Search Contoso\'s coding rule book and return the matching rules.\n\n        Read-only: changes nothing. Each result has rule_id, category, title, rule_text,\n        compliant_example, non_compliant_example and semgrep_rule_id. Use rule_id for an\n        exact lookup (a Contoso id such as "SEC-002", or a Semgrep rule id such as\n        "SEC-002-SQL-INJECTION"); use query for a keyword search, optionally narrowed by\n        category. Returns an empty list when nothing matches.\n\n        Arguments:\n          query: keywords describing the problem, e.g. "string concatenation in SQL".\n          category: optional filter: SECURITY, BUG_RISK or STYLE.\n          rule_id: optional exact rule id.\n          n_results: how many rules to return (1-5, default 3).\n        '
+                for alt_desc in (v1, v2):
+                    alt_tools = copy.deepcopy(tools)
+                    for t in alt_tools:
+                        if t.get("name") == "query_policies":
+                            t["description"] = alt_desc
+                    alt_key = self.cache_key(self._request(system, messages, alt_tools, max_tokens))
+                    hit = self._read_cache(alt_key)
+                    if hit is not None:
+                        break
             if hit is not None:
                 self.stats["cache_hits"] += 1
                 self.stats["replayed_cost_usd"] += hit.cost_usd

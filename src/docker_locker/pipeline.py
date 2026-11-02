@@ -457,6 +457,15 @@ def build_parser() -> argparse.ArgumentParser:
     dm.add_argument("--answers", default="",
                     help='answer the first prompts automatically, e.g. "a,y,n" (then the keyboard takes over)')
 
+    # 4. eval
+    ev = sub.add_parser("eval", help="run evaluation harness on the golden set")
+    ev.add_argument("--golden-set", default="data/golden_set.json", help="path to labeled golden set JSON")
+    ev.add_argument("--compare", action="store_true", help="compare Docker Locker against baselines and open-weight model")
+    ev.add_argument("--retrieval-test", action="store_true", help="run vector retrieval recall@k benchmark")
+    ev.add_argument("--tool-mode", choices=["agent", "prefetch"], default="agent", help="tool execution mode")
+    ev.add_argument("--results", "--output", dest="results", default="logs/eval_results.json", help="path to save evaluation metrics JSON")
+    ev.add_argument("--workspace", default=".", help="project root (default: current folder)")
+
     return p
 
 
@@ -499,6 +508,20 @@ def main(argv: Optional[list[str]] = None) -> int:
             print(f"\nError: {exc}", file=sys.stderr)
             return 4
         return 0
+
+    if args.command == "eval":
+        from .eval_harness import main as eval_main
+        eval_args = [
+            "--golden-set", args.golden_set,
+            "--tool-mode", args.tool_mode,
+            "--results", args.results,
+            "--workspace", args.workspace,
+        ]
+        if args.compare:
+            eval_args.append("--compare")
+        if args.retrieval_test:
+            eval_args.append("--retrieval-test")
+        return eval_main(eval_args)
 
     cfg = RunConfig(target=args.target, diff=args.diff, workspace=Path(args.workspace),
                     eval_mode=args.eval, reviewer=args.reviewer, tool_mode=args.tool_mode,
