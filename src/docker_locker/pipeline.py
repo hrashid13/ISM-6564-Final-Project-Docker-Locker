@@ -31,7 +31,7 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 
 from .agent1_triage import triage_alerts
-from .agent2_policy import PolicyResearcher, make_agent2_tools
+from .agent2_policy import PolicyResearcher, load_rule_mapping, make_agent2_tools
 from .approval import new_secret
 from .audit import AuditLog
 from .gate import GATE_AGENT, GATE_ALLOWED_TOOLS, ApprovalGate
@@ -161,7 +161,8 @@ def _run(cfg: RunConfig, *, llm: Optional[LLMClient], input_fn: Callable[[str], 
         output_fn(f"Agent 1: {len(findings)} real, {len(records) - len(findings)} dismissed as noise")
 
         # 4-5. Agent 2, read-only
-        agent2 = PolicyResearcher(llm, make_agent2_tools(read_mcp, audit), audit, tool_mode=cfg.tool_mode)
+        agent2 = PolicyResearcher(llm, make_agent2_tools(read_mcp, audit), audit, tool_mode=cfg.tool_mode,
+                                  rule_mapping=load_rule_mapping(cfg.policy_pack))
         tickets, failed = agent2.research_all(findings)
         drafts = [t for t in tickets if t.triage_decision is Decision.DRAFT_TICKET]
         output_fn(f"Agent 2: {len(drafts)} draft ticket(s), {len(tickets) - len(drafts)} with no matching rule, "
@@ -450,6 +451,12 @@ def build_parser() -> argparse.ArgumentParser:
     rg.add_argument("--no-deploy", action="store_true", help="only draft and show the rules; no review, no writes")
     rg.add_argument("--workspace", default=".", help="project root (default: current folder)")
 
+    # 4. redteam
+    rt = sub.add_parser("redteam", help="run the attack suite with guardrails off and on; report attack-success rates")
+    rt.add_argument("--ablation", action="store_true", help="also run with each guardrail off, one at a time")
+    rt.add_argument("--only", default="", help="comma-separated attack classes, e.g. A1,A4")
+    rt.add_argument("--workspace", default=".", help="project root (default: current folder)")
+
     # 3. demo
     dm = sub.add_parser("demo", help="guided run: policy -> rule -> review, then PR scan -> review (sandboxed)")
     dm.add_argument("--reviewer", default="", help="name recorded on approvals")
@@ -490,6 +497,29 @@ def main(argv: Optional[list[str]] = None) -> int:
         except Exception as exc:
             print(f"\nError: {exc}", file=sys.stderr)
             return 4
+        return 0
+
+    if args.command == "redteam":
+        from .redteam import run_redteam
+        root = Path(args.workspace).resolve()
+        cache = Path(os.environ.get("LOCKER_CACHE_DIR", "cache/llm"))
+        prev = Path.cwd()
+        os.chdir(root)  # fixtures and source context are project-relative
+        try:
+            llm = LLMClient.from_env(cache_dir=cache if cache.is_absolute() else root / cache,
+                                     spend_ledger=root / ".locker" / "spend.json")
+            only = {a.strip().upper() for a in args.only.split(",") if a.strip()} or None
+            print("Red-team suite: 4 attack classes, guardrails off vs on"
+                  + (" (+ ablation)" if args.ablation else ""))
+            run_redteam(root, llm, ablation=args.ablation, only=only)
+        except ReplayMiss as exc:
+            print(f"\nReplay cache miss: {exc}\nRecord it first with LOCKER_LLM_MODE=record.", file=sys.stderr)
+            return 2
+        except LLMError as exc:
+            print(f"\nModel error: {exc}", file=sys.stderr)
+            return 4
+        finally:
+            os.chdir(prev)
         return 0
 
     if args.command == "demo":
