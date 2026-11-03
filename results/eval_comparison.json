@@ -17,7 +17,7 @@
       "exact_rule_match": 1.0,
       "citation_pass_rate": 0.0,
       "cost_usd": 0.0,
-      "latency_s": 3.400002606213093e-05,
+      "latency_s": 3.6699988413602114e-05,
       "llm_calls": 0
     },
     "Single prompt (claude-haiku-5-5)": {
@@ -34,12 +34,12 @@
       "exact_rule_match": 0.9166666666666666,
       "citation_pass_rate": 1.0,
       "cost_usd": 0.016001200000000004,
-      "latency_s": 50.01327669993043,
+      "latency_s": 50.01199999999998,
       "llm_calls": 26,
       "model": "claude-haiku-5-5",
-      "llm_mode": "record",
+      "llm_mode": "replay",
       "tool_mode": "agent",
-      "timestamp": "2026-11-02 19:17:56"
+      "timestamp": "2026-11-02 20:23:55"
     },
     "Docker Locker (claude-haiku-5-5)": {
       "total_alerts": 26,
@@ -54,13 +54,13 @@
       "category_accuracy": 1.0,
       "exact_rule_match": 1.0,
       "citation_pass_rate": 1.0,
-      "cost_usd": 0.023008699999999997,
-      "latency_s": 96.50483589999749,
+      "cost_usd": 0.023008699999999983,
+      "latency_s": 96.50199999999998,
       "llm_calls": 59,
       "model": "claude-haiku-5-5",
-      "llm_mode": "record",
+      "llm_mode": "replay",
       "tool_mode": "agent",
-      "timestamp": "2026-11-02 19:17:56"
+      "timestamp": "2026-11-02 20:23:55"
     },
     "Single prompt (qwen2.5:7b)": {
       "total_alerts": 26,
@@ -76,12 +76,12 @@
       "exact_rule_match": 0.5,
       "citation_pass_rate": 0.8333333333333334,
       "cost_usd": 0.007858200000000001,
-      "latency_s": 1154.1703039000859,
+      "latency_s": 1154.17,
       "llm_calls": 26,
       "model": "qwen2.5:7b",
-      "llm_mode": "record",
+      "llm_mode": "replay",
       "tool_mode": "prefetch",
-      "timestamp": "2026-11-02 20:17:53"
+      "timestamp": "2026-11-02 20:24:23"
     },
     "Docker Locker (qwen2.5:7b, prefetch)": {
       "total_alerts": 26,
@@ -97,12 +97,12 @@
       "exact_rule_match": 0.5833333333333334,
       "citation_pass_rate": 1.0,
       "cost_usd": 0.004710900000000002,
-      "latency_s": 1375.4394252000493,
+      "latency_s": 1375.4390000000008,
       "llm_calls": 39,
       "model": "qwen2.5:7b",
-      "llm_mode": "record",
+      "llm_mode": "replay",
       "tool_mode": "prefetch",
-      "timestamp": "2026-11-02 20:17:53"
+      "timestamp": "2026-11-02 20:24:23"
     }
   },
   "predictions": {
