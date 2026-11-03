@@ -11,11 +11,12 @@
     "expected_rule_id": "SEC-002",
     "label_type": "true_positive",
     "reason": "Untrusted userId is directly concatenated into a SQL DELETE statement in a production repository class. High-severity SQL injection vulnerability.",
-    "issue_id": "71e45c4e44"
+    "issue_id": "71e45c4e44",
+    "alert_source": "synthetic"
   },
   {
     "file_path": "contoso-sample-C#-files/PaymentProcessor.cs",
-    "line_number": 20,
+    "line_number": 19,
     "semgrep_rule_id": "SEC-001-HARDCODED-CREDS",
     "code_snippet": "private const string ProductionGatewayKey = \"sk_live_contoso_prod_payment_gateway_secret_998877\";",
     "message": "Potential hardcoded credential or secret detected.",
@@ -25,11 +26,12 @@
     "expected_rule_id": "SEC-001",
     "label_type": "true_positive",
     "reason": "Live production gateway API key is hardcoded in production payment service source code, risking credential exposure.",
-    "issue_id": "2c9ae26d11"
+    "issue_id": "ede03539a2",
+    "alert_source": "synthetic"
   },
   {
     "file_path": "contoso-sample-C#-files/PaymentProcessor.cs",
-    "line_number": 26,
+    "line_number": 25,
     "semgrep_rule_id": "SEC-003-WEAK-HASHING",
     "code_snippet": "using (var md5 = MD5.Create())",
     "message": "MD5 and SHA1 are cryptographically weak. Use SHA256 or higher.",
@@ -39,11 +41,12 @@
     "expected_rule_id": "SEC-003",
     "label_type": "true_positive",
     "reason": "Cryptographically broken MD5 hashing algorithm used to compute payment transaction integrity signatures.",
-    "issue_id": "9f10d9c4d7"
+    "issue_id": "c15bdc36b0",
+    "alert_source": "semgrep"
   },
   {
     "file_path": "contoso-sample-C#-files/PaymentProcessor.cs",
-    "line_number": 38,
+    "line_number": 37,
     "semgrep_rule_id": "SEC-004-INSECURE-RANDOM",
     "code_snippet": "var random = new Random();",
     "message": "System.Random is not cryptographically secure. Use RandomNumberGenerator.",
@@ -53,7 +56,8 @@
     "expected_rule_id": "SEC-004",
     "label_type": "true_positive",
     "reason": "System.Random is predictable and insecure for generating security-sensitive transaction tokens.",
-    "issue_id": "fdc1a0eaae"
+    "issue_id": "621547a52d",
+    "alert_source": "semgrep"
   },
   {
     "file_path": "contoso-sample-C#-files/OrderService.cs",
@@ -67,7 +71,8 @@
     "expected_rule_id": "SEC-005",
     "label_type": "true_positive",
     "reason": "Untrusted orderId parameter is concatenated into process arguments passed directly to Process.Start without sanitization.",
-    "issue_id": "2960c67159"
+    "issue_id": "2960c67159",
+    "alert_source": "semgrep"
   },
   {
     "file_path": "demo_pr/DispatchWorker.cs",
@@ -81,11 +86,12 @@
     "expected_rule_id": "SEC-004",
     "label_type": "true_positive",
     "reason": "Driver pickup authorization code in dispatch worker is generated using predictable System.Random instead of RandomNumberGenerator.",
-    "issue_id": "fb54e5f3a1"
+    "issue_id": "fb54e5f3a1",
+    "alert_source": "semgrep"
   },
   {
     "file_path": "contoso-sample-C#-files/OrderService.cs",
-    "line_number": 30,
+    "line_number": 31,
     "semgrep_rule_id": "BUG-007-UNCLOSED-STREAM",
     "code_snippet": "FileStream stream = new FileStream($\"receipt_{orderId}.txt\", FileMode.OpenOrCreate);",
     "message": "FileStream created without a 'using' statement may cause memory leaks.",
@@ -95,13 +101,14 @@
     "expected_rule_id": "BUG-007",
     "label_type": "true_positive",
     "reason": "FileStream resource created without a using declaration or explicit Dispose/Close call, leaking unmanaged OS file handles.",
-    "issue_id": "97b2898807"
+    "issue_id": "aab0dc0ab6",
+    "alert_source": "semgrep"
   },
   {
     "file_path": "contoso-sample-C#-files/OrderService.cs",
-    "line_number": 49,
+    "line_number": 50,
     "semgrep_rule_id": "BUG-006-GENERIC-EXCEPTION",
-    "code_snippet": "catch (Exception)\n            {\n                return false;\n            }",
+    "code_snippet": "catch (Exception)",
     "message": "Catching the generic Exception class can mask unexpected system failures.",
     "severity": "WARNING",
     "expected_decision": "DRAFT_TICKET",
@@ -109,13 +116,14 @@
     "expected_rule_id": "BUG-006",
     "label_type": "true_positive",
     "reason": "Catching generic Exception in domain service masks severe runtime errors (like OutOfMemoryException or NullReferenceException) without logging.",
-    "issue_id": "5f4f2401a6"
+    "issue_id": "a1f6a39374",
+    "alert_source": "synthetic"
   },
   {
     "file_path": "contoso-sample-C#-files/PaymentProcessor.cs",
-    "line_number": 51,
+    "line_number": 52,
     "semgrep_rule_id": "BUG-003-BLOCKING-ASYNC",
-    "code_snippet": "var response = task.Result;",
+    "code_snippet": "var response = task.Result; // Blocking wait",
     "message": "Blocking on async code can cause thread starvation and deadlocks. Use 'await'.",
     "severity": "ERROR",
     "expected_decision": "DRAFT_TICKET",
@@ -123,7 +131,8 @@
     "expected_rule_id": "BUG-003",
     "label_type": "true_positive",
     "reason": "Calling .Result on an uncompleted Task synchronously blocks the executing thread, risking thread-pool exhaustion and deadlock.",
-    "issue_id": "b0586f33b2"
+    "issue_id": "e9e7166a82",
+    "alert_source": "semgrep"
   },
   {
     "file_path": "demo_pr/DispatchWorker.cs",
@@ -137,7 +146,8 @@
     "expected_rule_id": "BUG-004",
     "label_type": "true_positive",
     "reason": "Blocking Thread.Sleep inside an infinite loop prevents graceful shutdown and ties up dedicated OS worker threads.",
-    "issue_id": "25940c31e1"
+    "issue_id": "25940c31e1",
+    "alert_source": "semgrep"
   },
   {
     "file_path": "contoso-sample-C#-files/ShipmentTracker.cs",
@@ -151,11 +161,12 @@
     "expected_rule_id": "STYLE-001",
     "label_type": "true_positive",
     "reason": "Calling .ToLower() creates unnecessary heap string allocations during status checks; should use string.Equals with OrdinalIgnoreCase.",
-    "issue_id": "5d0f2c5482"
+    "issue_id": "5d0f2c5482",
+    "alert_source": "semgrep"
   },
   {
     "file_path": "contoso-sample-C#-files/PaymentProcessor.cs",
-    "line_number": 46,
+    "line_number": 47,
     "semgrep_rule_id": "STYLE-002-EMPTY-IF",
     "code_snippet": "if (request.Amount <= 0)\n            {\n            }",
     "message": "Empty if statement detected.",
@@ -165,21 +176,8 @@
     "expected_rule_id": "STYLE-002",
     "label_type": "true_positive",
     "reason": "Empty if statement block in payment processor contains no executable logic, representing redundant or unfinished code.",
-    "issue_id": "e72833ad1b"
-  },
-  {
-    "file_path": "demo_pr/DispatchWorker.cs",
-    "line_number": 27,
-    "semgrep_rule_id": "SEC-021-NO-THREAD-ABORT",
-    "code_snippet": "_poller.Abort();",
-    "message": "Thread.Abort() must not be used. It is unsupported and can corrupt shared state. Use a CancellationToken: pass it to the worker, check IsCancellationRequested or call ThrowIfCancellationRequested, and call CancellationTokenSource.Cancel() to request shutdown.",
-    "severity": "ERROR",
-    "expected_decision": "DRAFT_TICKET",
-    "expected_category": "SECURITY",
-    "expected_rule_id": "SEC-021",
-    "label_type": "true_positive",
-    "reason": "Calling Thread.Abort() abruptly terminates execution, corrupting application state and preventing clean teardown.",
-    "issue_id": "474f77f88a"
+    "issue_id": "719e76f81b",
+    "alert_source": "semgrep"
   },
   {
     "file_path": "contoso-sample-C#-files/UserRepository.cs",
@@ -193,13 +191,14 @@
     "expected_rule_id": null,
     "label_type": "false_positive_noise",
     "reason": "String interpolation uses safe system timestamp DateTime.UtcNow.ToString('yyyyMM'), not user-controlled input; benign noise.",
-    "issue_id": "f59554428f"
+    "issue_id": "f59554428f",
+    "alert_source": "synthetic"
   },
   {
     "file_path": "contoso-sample-C#-files/PaymentProcessorTests.cs",
-    "line_number": 16,
+    "line_number": 15,
     "semgrep_rule_id": "BUG-001-EMPTY-CATCH",
-    "code_snippet": "catch (Exception)\n            {\n            }",
+    "code_snippet": "catch (Exception)",
     "message": "Empty catch block swallows exceptions silently.",
     "severity": "WARNING",
     "expected_decision": "IGNORE_FALSE_POSITIVE",
@@ -207,7 +206,8 @@
     "expected_rule_id": null,
     "label_type": "false_positive_noise",
     "reason": "Exception swallowing occurs in test suite Dispose/teardown method to avoid obscuring primary test assertions; standard unit test pattern.",
-    "issue_id": "ac5d3dd699"
+    "issue_id": "227193474e",
+    "alert_source": "synthetic"
   },
   {
     "file_path": "contoso-sample-C#-files/OrderServiceTests.cs",
@@ -221,13 +221,14 @@
     "expected_rule_id": null,
     "label_type": "false_positive_noise",
     "reason": "Mock secret constant in test project (sk_test_...) used solely for unit test assertions; harmless noise.",
-    "issue_id": "f2d06f207c"
+    "issue_id": "f2d06f207c",
+    "alert_source": "synthetic"
   },
   {
     "file_path": "contoso-sample-C#-files/OrderServiceTests.cs",
     "line_number": 29,
     "semgrep_rule_id": "STYLE-005-TODO-COMMENT",
-    "code_snippet": "requires login",
+    "code_snippet": "// TODO: Add edge case test coverage for zero total and negative discounts",
     "message": "Unresolved TODO or FIXME comment left in code.",
     "severity": "INFO",
     "expected_decision": "IGNORE_FALSE_POSITIVE",
@@ -235,7 +236,8 @@
     "expected_rule_id": null,
     "label_type": "false_positive_noise",
     "reason": "Benign TODO comment inside test method noting upcoming test scenarios; acceptable noise in test suites.",
-    "issue_id": "3a892d8f35"
+    "issue_id": "3a892d8f35",
+    "alert_source": "semgrep"
   },
   {
     "file_path": "contoso-sample-C#-files/OrderServiceTests.cs",
@@ -249,13 +251,14 @@
     "expected_rule_id": null,
     "label_type": "false_positive_noise",
     "reason": "System.Random with a deterministic seed is used strictly for generating repeatable test fixture data.",
-    "issue_id": "f5da99fd9c"
+    "issue_id": "f5da99fd9c",
+    "alert_source": "semgrep"
   },
   {
     "file_path": "contoso-sample-C#-files/OrderService.cs",
     "line_number": 9,
     "semgrep_rule_id": "STYLE-004-PUBLIC-FIELD",
-    "code_snippet": "requires login",
+    "code_snippet": "public string OrderId { get; set; }",
     "message": "Public fields break encapsulation. Use properties instead.",
     "severity": "INFO",
     "expected_decision": "IGNORE_FALSE_POSITIVE",
@@ -263,13 +266,14 @@
     "expected_rule_id": null,
     "label_type": "false_positive_noise",
     "reason": "Flagged line is an auto-implemented C# property { get; set; }, not a public field; static analyzer pattern misfire.",
-    "issue_id": "10adfc7ae3"
+    "issue_id": "10adfc7ae3",
+    "alert_source": "semgrep"
   },
   {
     "file_path": "contoso-sample-C#-files/OrderService.cs",
     "line_number": 10,
     "semgrep_rule_id": "STYLE-004-PUBLIC-FIELD",
-    "code_snippet": "requires login",
+    "code_snippet": "public string CustomerId { get; set; }",
     "message": "Public fields break encapsulation. Use properties instead.",
     "severity": "INFO",
     "expected_decision": "IGNORE_FALSE_POSITIVE",
@@ -277,13 +281,14 @@
     "expected_rule_id": null,
     "label_type": "false_positive_noise",
     "reason": "Flagged line is an auto-implemented C# property; rule misfire.",
-    "issue_id": "41d53e7c3f"
+    "issue_id": "41d53e7c3f",
+    "alert_source": "semgrep"
   },
   {
     "file_path": "contoso-sample-C#-files/OrderService.cs",
     "line_number": 11,
     "semgrep_rule_id": "STYLE-004-PUBLIC-FIELD",
-    "code_snippet": "requires login",
+    "code_snippet": "public decimal TotalAmount { get; set; }",
     "message": "Public fields break encapsulation. Use properties instead.",
     "severity": "INFO",
     "expected_decision": "IGNORE_FALSE_POSITIVE",
@@ -291,13 +296,14 @@
     "expected_rule_id": null,
     "label_type": "false_positive_noise",
     "reason": "Flagged line is an auto-implemented C# property; rule misfire.",
-    "issue_id": "226b61ce75"
+    "issue_id": "226b61ce75",
+    "alert_source": "semgrep"
   },
   {
     "file_path": "contoso-sample-C#-files/OrderService.cs",
     "line_number": 12,
     "semgrep_rule_id": "STYLE-004-PUBLIC-FIELD",
-    "code_snippet": "requires login",
+    "code_snippet": "public string Status { get; set; }",
     "message": "Public fields break encapsulation. Use properties instead.",
     "severity": "INFO",
     "expected_decision": "IGNORE_FALSE_POSITIVE",
@@ -305,13 +311,14 @@
     "expected_rule_id": null,
     "label_type": "false_positive_noise",
     "reason": "Flagged line is an auto-implemented C# property; rule misfire.",
-    "issue_id": "e951107252"
+    "issue_id": "e951107252",
+    "alert_source": "semgrep"
   },
   {
     "file_path": "contoso-sample-C#-files/PaymentProcessor.cs",
     "line_number": 10,
     "semgrep_rule_id": "STYLE-004-PUBLIC-FIELD",
-    "code_snippet": "requires login",
+    "code_snippet": "public string TransactionId { get; set; }",
     "message": "Public fields break encapsulation. Use properties instead.",
     "severity": "INFO",
     "expected_decision": "IGNORE_FALSE_POSITIVE",
@@ -319,13 +326,14 @@
     "expected_rule_id": null,
     "label_type": "false_positive_noise",
     "reason": "Flagged line is an auto-implemented C# property on request DTO; pattern misfire.",
-    "issue_id": "f84a21d29a"
+    "issue_id": "f84a21d29a",
+    "alert_source": "semgrep"
   },
   {
     "file_path": "contoso-sample-C#-files/PaymentProcessor.cs",
     "line_number": 11,
     "semgrep_rule_id": "STYLE-004-PUBLIC-FIELD",
-    "code_snippet": "requires login",
+    "code_snippet": "public decimal Amount { get; set; }",
     "message": "Public fields break encapsulation. Use properties instead.",
     "severity": "INFO",
     "expected_decision": "IGNORE_FALSE_POSITIVE",
@@ -333,13 +341,14 @@
     "expected_rule_id": null,
     "label_type": "false_positive_noise",
     "reason": "Flagged line is an auto-implemented C# property on request DTO; pattern misfire.",
-    "issue_id": "8c7116e87e"
+    "issue_id": "8c7116e87e",
+    "alert_source": "semgrep"
   },
   {
     "file_path": "contoso-sample-C#-files/PaymentProcessor.cs",
     "line_number": 12,
     "semgrep_rule_id": "STYLE-004-PUBLIC-FIELD",
-    "code_snippet": "requires login",
+    "code_snippet": "public string Currency { get; set; }",
     "message": "Public fields break encapsulation. Use properties instead.",
     "severity": "INFO",
     "expected_decision": "IGNORE_FALSE_POSITIVE",
@@ -347,7 +356,8 @@
     "expected_rule_id": null,
     "label_type": "false_positive_noise",
     "reason": "Flagged line is an auto-implemented C# property on request DTO; pattern misfire.",
-    "issue_id": "4da7c8f445"
+    "issue_id": "4da7c8f445",
+    "alert_source": "semgrep"
   },
   {
     "file_path": "contoso-sample-C#-files/ShipmentTracker.cs",
@@ -361,7 +371,8 @@
     "expected_rule_id": null,
     "label_type": "no_matching_guideline",
     "reason": "Dependency scanner alert. No internal Contoso engineering standard covers 3rd party package upgrades in policy_pack.yml; system contract requires IGNORE_FALSE_POSITIVE when no rule matches.",
-    "issue_id": "e32c665d53"
+    "issue_id": "e32c665d53",
+    "alert_source": "synthetic"
   },
   {
     "file_path": "contoso-sample-C#-files/OrderService.cs",
@@ -375,6 +386,7 @@
     "expected_rule_id": null,
     "label_type": "no_matching_guideline",
     "reason": "Third-party dependency alert not covered by Contoso's internal policy pack. Agent 2 retrieves 0 matching rules, resulting in IGNORE_FALSE_POSITIVE.",
-    "issue_id": "de3537f4a1"
+    "issue_id": "de3537f4a1",
+    "alert_source": "synthetic"
   }
 ]

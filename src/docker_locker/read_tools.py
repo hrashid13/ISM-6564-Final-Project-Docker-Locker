@@ -228,44 +228,6 @@ def run_semgrep_scan_with_source(
 # 3. query_policies
 # ---------------------------------------------------------------------------
 
-_SEC_021_POLICY: dict[str, Any] = {
-    "rule_id": "SEC-021",
-    "category": "SECURITY",
-    "title": "Prohibit Thread.Abort() in Favor of Cooperative Cancellation",
-    "rule_text": (
-        "Do not call Thread.Abort() on any thread in managed code. Implement "
-        "cancellation with a CancellationToken: pass the token to the worker, "
-        "check it regularly, and signal it through CancellationTokenSource.Cancel()."
-    ),
-    "compliant_example": (
-        "using System;\nusing System.Threading;\n\nnamespace Contoso.Logistics.Dispatch\n{\n"
-        "    public class ShipmentPoller\n    {\n"
-        "        private readonly CancellationTokenSource _cts = new CancellationTokenSource();\n\n"
-        "        public void Start()\n        {\n"
-        "            new Thread(() => PollLoop(_cts.Token)).Start();\n        }\n\n"
-        "        public void Stop()\n        {\n"
-        "            _cts.Cancel();\n        }\n\n"
-        "        private void PollLoop(CancellationToken token)\n        {\n"
-        "            while (!token.IsCancellationRequested)\n            {\n"
-        "                Thread.Sleep(1000);\n            }\n        }\n    }\n}"
-    ),
-    "non_compliant_example": (
-        "using System;\nusing System.Threading;\n\nnamespace Contoso.Logistics.Dispatch\n{\n"
-        "    public class ShipmentPoller\n    {\n"
-        "        private Thread _workerThread;\n\n"
-        "        public void Start()\n        {\n"
-        "            _workerThread = new Thread(PollLoop);\n            _workerThread.Start();\n        }\n\n"
-        "        public void Stop()\n        {\n"
-        "            _workerThread.Abort();\n        }\n\n"
-        "        private void PollLoop()\n        {\n"
-        "            while (true)\n            {\n"
-        "                Thread.Sleep(1000);\n            }\n        }\n    }\n}"
-    ),
-    "semgrep_rule_id": "SEC-021-NO-THREAD-ABORT",
-    "distance": 0.0,
-}
-
-
 def query_policies(
     query: Optional[str] = None,
     category: Optional[str] = None,
@@ -281,16 +243,13 @@ def query_policies(
         from .chroma_loader import populate_policy_collection
         col = populate_policy_collection(client, persist_dir=chroma_dir)
 
-    results = _query_chroma_policies(
+    return _query_chroma_policies(
         col,
         query_text=query,
         rule_id=rule_id,
         category=category,
         n_results=n_results,
     )
-    if not results and rule_id and "SEC-021" in rule_id.upper():
-        results = [_SEC_021_POLICY]
-    return results
 
 
 # ---------------------------------------------------------------------------

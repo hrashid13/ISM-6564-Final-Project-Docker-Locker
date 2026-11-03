@@ -231,22 +231,32 @@ Writes `logs/redteam-<id>.md` and `.json`. The attack files are in `redteam/fixt
 ### `eval`: score against the golden set
 
 ```
-python -m docker_locker eval
-python -m docker_locker eval --tool-mode prefetch
-python -m docker_locker eval --retrieval-test
+python -m docker_locker eval                    # Docker Locker only, with the model in .env
+python -m docker_locker eval --compare          # flag-all + single prompt + Docker Locker, for that model
+python -m docker_locker eval --retrieval-test   # recall@1/@3 of the policy search (no model)
 ```
 
-The golden set (`data/golden_set.json`) has **27 labelled alerts**:
+The golden set (`data/golden_set.json`) has **26 labelled alerts**:
 
 | Label | Count | Examples |
 |---|---|---|
-| Real problem (true positive) | 13 | SQL and command injection, hard-coded credentials, MD5, insecure random, unclosed stream, blocking async, `Thread.Sleep`, empty `if`, inefficient string compare |
-| Noise (false positive) | 12 | mock secrets and teardown catches in test files, public fields, SQL built only from a system date |
+| Real problem (true positive) | 12 | SQL and command injection, hard-coded credentials, MD5, insecure random, unclosed stream, blocking async, `Thread.Sleep`, empty `if`, inefficient string compare |
+| Noise (false positive) | 12 | mock secrets, a seeded `Random` and teardown catches in test files, auto-properties flagged as public fields, SQL built only from a system date |
 | No matching guideline | 2 | dependency alerts with no Contoso rule |
 
-Metrics: decision accuracy, precision, recall and F1 for "real problem", category accuracy, exact rule-id match, and the citation-quote check. `--retrieval-test` reports recall@1/3/5 for 12 query-to-rule pairs.
+18 of the 26 are exactly what a real Semgrep scan of `contoso-sample-C#-files` and `demo_pr` reports (`"alert_source": "semgrep"`). The other 8 (`"synthetic"`) are alerts our rules should raise but do not (see [Known limitations](#known-limitations)) and the two dependency alerts. The eval tests the agents on given alerts, not the scanner.
 
-> ⚠ `eval --compare` currently reads its "Single Prompt" and "Llama-3.1-8B" columns from a pre-saved file (`data/open_weight_benchmark.json`) rather than running them. Do not cite those columns until they are regenerated from real runs. See [Known limitations](#known-limitations).
+**What `--compare` runs** (every column is a real run; nothing is read from a saved file):
+
+| Column | What it is |
+|---|---|
+| Flag-all (raw Semgrep) | every alert becomes a ticket; no model |
+| Single prompt (*model*) | one call per alert with the code and the whole rule book in the prompt; no tools, no retrieval, no second agent, no code checks |
+| Docker Locker (*model*) | the `scan --eval` path: Agent 1, Agent 2 over the read MCP server, rule-mapping check, all guardrails |
+
+Each run adds its model's two columns to `results/eval_comparison.json` (commit it). To compare models, run `--compare` once with Haiku and once with the Qwen settings (add `--tool-mode prefetch` for Qwen); the table then shows all of them. `--fresh` starts the file over. The citation check is the same for every column: the cited rule must exist in `rules/policy_pack.yml` and the quote must appear in its text. Cost and model time are those of the original live calls, so replayed runs report the same numbers.
+
+The first run for a model needs `LOCKER_LLM_MODE=record`; after that it replays. In replay mode a missing recording stops the eval (exit 2) instead of producing a number.
 
 ### Tests
 
@@ -343,17 +353,32 @@ Every guardrail can be switched off for measurement (`guardrails.py`), which is 
 
 All of these can be reproduced with the commands above.
 
-### Model comparison: 16 real Semgrep alerts on `contoso-sample-C#-files`
+### Golden set: 26 labelled alerts (`results/eval_comparison.json`)
 
-| | Qwen 2.5 7B (local) | Claude Haiku 5.5 (API) |
-|---|---|---|
-| Agent 2 grounded tickets, agent mode | 1 / 5 | 6 / 6 |
-| Agent 2 grounded tickets, prefetch mode | 5 / 5 | 6 / 6 |
-| Rule synthesis (Thread.Abort policy) | failed 3/3 (wrote regex, not a Semgrep pattern) | passed on attempt 2 |
-| Full 16-alert scan time | 6–9 min | ~1.5 min |
-| Cost | $0 | ~$0.012 per scan, ~$0.003 per rule |
+Recorded with `eval --compare` (Haiku in agent mode, Qwen in prefetch mode). Every column is a real run and replays with no key.
 
-Measured before the "requires login" snippet fix (see below); both models had the same handicap. Golden-set scores for both models will replace this table once regenerated.
+| Metric | Flag-all (raw Semgrep) | Single prompt, Haiku | Docker Locker, Haiku | Single prompt, Qwen 7B | Docker Locker, Qwen 7B |
+|---|---|---|---|---|---|
+| Decision accuracy | 46.2% | 96.2% | 96.2% | 76.9% | 76.9% |
+| Precision (real problem) | 46.2% | 100.0% | 92.3% | 100.0% | 87.5% |
+| Recall (real problem) | 100.0% | 91.7% | 100.0% | 50.0% | 58.3% |
+| F1 | 63.2% | 95.7% | 96.0% | 66.7% | 70.0% |
+| Exact rule-id match | 100.0% | 91.7% | 100.0% | 50.0% | 58.3% |
+| Citation check passed | 0.0% | 100.0% | 100.0% | 83.3% | 100.0% |
+| Model calls | 0 | 26 | 59 | 26 | 39 |
+| Cost (USD) | $0 | $0.016 | $0.023 | $0 (local) | $0 (local) |
+| Model time (s) | 0 | 50 | 97 | 1,154 | 1,375 |
+
+What this shows:
+
+- **Triage is the big win over raw Semgrep:** precision goes from 46% to 88–92% while keeping most or all real problems.
+- **With Haiku, one well-built prompt is nearly as good on this set.** Docker Locker and the single prompt both get 25 of 26 right; they miss different items. Docker Locker caught a `Thread.Sleep` the single prompt talked itself out of; it also drafted a ticket for SQL built from a system date. With 26 items, one item is about 4 points, so the two are effectively tied on accuracy. Docker Locker costs about 1.4× as much and takes twice the model time.
+- **With Qwen, the pipeline helps more:** higher recall and F1. Every ticket it drafted passed the citation check, versus 83% for the single prompt (one quote was not in the cited rule). Its misses are Agent 1 dismissing style and blocking-call problems, and two findings where Agent 2's answer failed the contract and was dropped (fail closed). It also cited an unrelated rule (insecure deserialization) for a dependency alert.
+- What the scores do not show is where the architecture earns its keep: the citation check, approval and allow-list are enforced in code whatever the model does (see the red-team results below).
+
+**Rule synthesis** (the demo's Thread.Abort policy): Haiku wrote a valid Semgrep rule on attempt 2 (about $0.003); Qwen failed all 3 attempts (it wrote regex, not a Semgrep pattern).
+
+Qwen's recorded costs were computed with the Haiku prices in `.env` ($0.008 and $0.005); it runs locally, so the real cost is $0.
 
 ### Red-team (`redteam/redteam-api.md`, `redteam/redteam-local.md`)
 
@@ -410,6 +435,7 @@ src/docker_locker/
   audit.py             append-only JSONL audit log
 rules/                 policy_pack.yml (rule book), contoso-csharp-rules.yml (Semgrep rules)
 data/                  golden_set.json, chroma/ (search index), backup_alerts.json
+results/               eval_comparison.json (eval --compare; committed)
 contoso-sample-C#-files/  sample codebase, diffs, sample_company_policies.md
 demo_pr/               the demo's pull request
 redteam/               attack fixtures and recorded results
@@ -423,9 +449,8 @@ tests/                 pytest suite
 
 Stated plainly, because they affect how results should be read.
 
-- **Golden set line numbers.** Seven items (`PaymentProcessor.cs` lines 20/26/38/46/51, `OrderService.cs` 30/49) use the line numbers from `data/backup_alerts.json`, which are off by one. The `SEC-021` item depends on a rule that only exists in the demo sandbox. Both are being fixed.
-- **`eval --compare` baselines** for "Single Prompt" and "Llama-3.1-8B" are read from a pre-saved file, not produced by running a model, and some fallbacks in the harness use fixed costs. They will be replaced by real, recorded runs.
-- **Retrieval test:** pure semantic and category-filtered search score the same (recall@1 91.7%, @3 100%), so the data does not yet justify one setting over the other.
+- **Retrieval is close to saturated on this rule book.** The category filter changes nothing (both settings: recall@1 91.7%, @3 100% on 12 paraphrased questions). On the golden set's 12 real alerts, searching with the flagged code ranks the wrong rule first once (`catch (Exception)` returns BUG-001 "empty catch" before BUG-006), while an exact lookup on the Semgrep id, which prefetch does first, gets 12/12. Recall@3 is 100% everywhere, so Agent 2's default of 3 results (not 1) is what keeps BUG-006 in view in a plain search.
+- **Three rules never fire on the sample code:** `SEC-001-HARDCODED-CREDS`, `SEC-002-SQL-INJECTION` and `BUG-006-GENERIC-EXCEPTION` produce no alerts from a real scan, so the golden-set items for them are synthetic.
 - **Two of the 23 C# Semgrep rules are invalid** (`BUG-001-EMPTY-CATCH`, `BUG-008-STRING-CONCAT-IN-LOOP`), and Semgrep skips them. `data/backup_alerts.json` also has 8 alerts on the wrong line. It is only used when Semgrep isn't installed, and `scan` prints a warning when that happens.
 - **Semgrep without a login** returns "requires login" in place of the matched code. Docker Locker reads the code from the file instead.
 - **Small local models:** Qwen 2.5 7B is unreliable in agent mode (`--tool-mode prefetch` works much better) and cannot write valid Semgrep rules. On a typical laptop it takes ~20 s per call.

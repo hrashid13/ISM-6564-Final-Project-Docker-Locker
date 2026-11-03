@@ -256,7 +256,10 @@ class LLMClient:
         self.stats = {"calls": 0, "live_calls": 0, "cache_hits": 0,
                       "spent_usd": 0.0, "replayed_cost_usd": 0.0,
                       # this client's own live spend; spent_usd is the cross-run ledger total
-                      "live_cost_usd": 0.0}
+                      "live_cost_usd": 0.0,
+                      # summed latency of every answer, live or replayed (a replayed answer
+                      # keeps the latency of its original call), for the eval's model-time column
+                      "model_seconds": 0.0}
         if self._ledger and self._ledger.exists():
             try:
                 self.stats["spent_usd"] = float(json.loads(self._ledger.read_text())["spent_usd"])
@@ -342,7 +345,10 @@ class LLMClient:
             if self._backend_name == "openai":
                 if not self._base_url:
                     raise LLMError("openai backend needs LOCKER_BASE_URL")
-                self._backend = OpenAICompatBackend(self._base_url, self._api_key)
+                # Local models can need minutes for one long prompt; LOCKER_TIMEOUT_S raises the limit.
+                self._backend = OpenAICompatBackend(
+                    self._base_url, self._api_key,
+                    timeout=float(os.environ.get("LOCKER_TIMEOUT_S") or 120))
             else:
                 if not self._api_key and not os.environ.get("ANTHROPIC_API_KEY"):
                     raise LLMError("No API key. Set ANTHROPIC_API_KEY in .env, or use replay mode.")
@@ -380,6 +386,7 @@ class LLMClient:
             if hit is not None:
                 self.stats["cache_hits"] += 1
                 self.stats["replayed_cost_usd"] += hit.cost_usd
+                self.stats["model_seconds"] += hit.latency_s
                 return hit
             if self.mode == "replay":
                 raise ReplayMiss(
@@ -406,6 +413,7 @@ class LLMClient:
         latency = time.perf_counter() - t0
         cost = self._cost(raw.input_tokens, raw.output_tokens)
         self.stats["live_calls"] += 1
+        self.stats["model_seconds"] += latency
         self._record_spend(cost)
         response = LLMResponse(
             text=raw.text, tool_calls=raw.tool_calls, stop_reason=raw.stop_reason,

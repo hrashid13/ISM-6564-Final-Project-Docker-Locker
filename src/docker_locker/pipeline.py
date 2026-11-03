@@ -467,10 +467,14 @@ def build_parser() -> argparse.ArgumentParser:
     # 4. eval
     ev = sub.add_parser("eval", help="run evaluation harness on the golden set")
     ev.add_argument("--golden-set", default="data/golden_set.json", help="path to labeled golden set JSON")
-    ev.add_argument("--compare", action="store_true", help="compare Docker Locker against baselines and open-weight model")
-    ev.add_argument("--retrieval-test", action="store_true", help="run vector retrieval recall@k benchmark")
+    ev.add_argument("--compare", action="store_true",
+                    help="flag-all + single prompt + Docker Locker for the model in .env; adds its columns "
+                         "to results/eval_comparison.json (run once per model)")
+    ev.add_argument("--fresh", action="store_true", help="with --compare: start the comparison file over")
+    ev.add_argument("--retrieval-test", action="store_true", help="recall@1/@3 of the policy search")
     ev.add_argument("--tool-mode", choices=["agent", "prefetch"], default="agent", help="tool execution mode")
-    ev.add_argument("--results", "--output", dest="results", default="logs/eval_results.json", help="path to save evaluation metrics JSON")
+    ev.add_argument("--results", "--output", dest="results", default=None,
+                    help="results file (default: results/eval_comparison.json with --compare, else logs/eval_results.json)")
     ev.add_argument("--workspace", default=".", help="project root (default: current folder)")
 
     return p
@@ -544,11 +548,14 @@ def main(argv: Optional[list[str]] = None) -> int:
         eval_args = [
             "--golden-set", args.golden_set,
             "--tool-mode", args.tool_mode,
-            "--results", args.results,
             "--workspace", args.workspace,
         ]
+        if args.results:
+            eval_args += ["--results", args.results]
         if args.compare:
             eval_args.append("--compare")
+        if args.fresh:
+            eval_args.append("--fresh")
         if args.retrieval_test:
             eval_args.append("--retrieval-test")
         return eval_main(eval_args)
