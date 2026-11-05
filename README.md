@@ -8,6 +8,8 @@ A security lead writes Contoso's coding policies in plain English. An agent comp
 
 Everything that can change something (deploying a rule, filing a ticket) sits behind a human approval gate that is **enforced in code**: the write server refuses any write that doesn't carry the gate's signature for that exact content.
 
+Presentation Link: https://youtu.be/GWna2cuZyFg
+
 ---
 
 ## Contents
