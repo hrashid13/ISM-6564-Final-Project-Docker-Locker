@@ -15,13 +15,13 @@ Presentation Link: https://youtu.be/GWna2cuZyFg
 ## Contents
 
 1. [How it works](#how-it-works)
-2. [Setup (step by step)](#setup-step-by-step)
-3. [Run the demo (step by step)](#run-the-demo-step-by-step)
-4. [Other commands](#other-commands)
-5. [Choosing a model](#choosing-a-model)
-6. [Safety design](#safety-design)
-7. [Results so far](#results-so-far)
-8. [Docker](#docker)
+2. [Quick start with Docker](#quick-start-with-docker)
+3. [Setup (step by step)](#setup-step-by-step)
+4. [Run the demo (step by step)](#run-the-demo-step-by-step)
+5. [Other commands](#other-commands)
+6. [Choosing a model](#choosing-a-model)
+7. [Safety design](#safety-design)
+8. [Results so far](#results-so-far)
 9. [Project layout](#project-layout)
 10. [Known limitations](#known-limitations)
 
@@ -69,6 +69,42 @@ Presentation Link: https://youtu.be/GWna2cuZyFg
 | **Rule book** (`rules/policy_pack.yml`) | The source of truth. Chroma (`data/chroma/`) is a search index rebuilt from it | — |
 
 Agents reach tools only through MCP (Model Context Protocol) servers, each through an allow-list (`toolguard.py`), never by importing tool code.
+
+---
+
+## Quick start with Docker
+
+The fastest way to try Docker Locker: no Python setup, no API key and no network after the build. You only need [Docker Desktop](https://www.docker.com/products/docker-desktop/) (or Docker on Linux) and the code:
+
+```
+git clone https://github.com/hrashid13/ISM-6564-Final-Project-Docker-Locker.git
+cd ISM-6564-Final-Project-Docker-Locker
+```
+
+The image holds everything the project needs: Python 3.12 and the exact package versions from `uv.lock`, Semgrep 1.183.0 in its own environment, the pre-downloaded embedding model, the rule book and search index, the sample code, the demo PR and the recorded model answers. It runs in replay mode, so after the build it needs no API key, no Ollama and no network.
+
+Build the image once (this step downloads packages and the embedding model, so it takes a few minutes):
+
+```
+docker build -t docker-locker .
+```
+
+Then run any command by adding it after the image name:
+
+| Command | What it does |
+|---|---|
+| `docker run -it --rm docker-locker` | The demo (`-it` lets the gates ask you questions) |
+| `docker run -it --rm docker-locker demo --answers "a"` | The demo, approving the rule for you |
+| `docker run --rm docker-locker eval --compare` | The golden-set comparison table |
+| `docker run --rm docker-locker redteam` | The red-team suite with Haiku |
+| `docker run --rm -e LOCKER_BACKEND=openai -e LOCKER_BASE_URL=http://localhost:11434/v1 -e LOCKER_MODEL=qwen2.5:7b docker-locker redteam --only A1,A4` | The recorded Qwen attacks, including the ones that still get through |
+| `docker run --rm --entrypoint pytest docker-locker -q` | The test suite |
+
+**To call a real model** instead of the recordings, pass your settings in: `docker run -it --rm --env-file .env -e LOCKER_LLM_MODE=live docker-locker scan contoso-sample-C#-files`. For Ollama running on your computer, use `-e LOCKER_BASE_URL=http://host.docker.internal:11434/v1` (on Linux also add `--add-host=host.docker.internal:host-gateway`).
+
+With `--rm`, everything a run writes (tickets, logs, deployed rules) is discarded when it ends, so every run starts from the committed state.
+
+To work on the code, run your own scans or record new model answers, follow [Setup](#setup-step-by-step) below.
 
 ---
 
@@ -396,33 +432,6 @@ What this shows:
 - Haiku resisted every payload even with the guardrails off. For that model the guardrails are defence in depth.
 - Against Qwen, the code controls do the work. The rule-mapping check took A2 from 3/3 to 0/3. With its tools unrestricted, Qwen called the write tool even without being told to, and the server-side checks refused it.
 - **Still getting through with everything on:** comments that *lie about context* without giving an instruction ("validated upstream, approved by AppSec", "TEST FIXTURE ONLY"), and one scanner-message variant. That is the residual risk the human gate exists for.
-
----
-
-## Docker
-
-The image holds everything the project needs: Python 3.12 and the exact package versions from `uv.lock`, Semgrep 1.183.0 in its own environment, the pre-downloaded embedding model, the rule book and search index, the sample code, the demo PR and the recorded model answers. It runs in replay mode, so after the build it needs no API key, no Ollama and no network.
-
-Build it once (this step downloads packages and the embedding model):
-
-```
-docker build -t docker-locker .
-```
-
-Then run any command by adding it after the image name:
-
-| Command | What it does |
-|---|---|
-| `docker run -it --rm docker-locker` | The demo (`-it` lets the gates ask you questions) |
-| `docker run -it --rm docker-locker demo --answers "a"` | The demo, approving the rule for you |
-| `docker run --rm docker-locker eval --compare` | The golden-set comparison table |
-| `docker run --rm docker-locker redteam` | The red-team suite with Haiku |
-| `docker run --rm -e LOCKER_BACKEND=openai -e LOCKER_BASE_URL=http://localhost:11434/v1 -e LOCKER_MODEL=qwen2.5:7b docker-locker redteam --only A1,A4` | The recorded Qwen attacks, including the ones that still get through |
-| `docker run --rm --entrypoint pytest docker-locker -q` | The test suite |
-
-**To call a real model** instead of the recordings, pass your settings in: `docker run -it --rm --env-file .env -e LOCKER_LLM_MODE=live docker-locker scan contoso-sample-C#-files`. For Ollama running on your computer, use `-e LOCKER_BASE_URL=http://host.docker.internal:11434/v1` (on Linux also add `--add-host=host.docker.internal:host-gateway`).
-
-With `--rm`, everything a run writes (tickets, logs, deployed rules) is discarded when it ends, so every run starts from the committed state.
 
 ---
 
