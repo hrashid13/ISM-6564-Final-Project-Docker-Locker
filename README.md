@@ -401,14 +401,28 @@ What this shows:
 
 ## Docker
 
-*Coming soon.* The image will contain Python and the project, Semgrep, the pre-downloaded embedding model, the rule book, the demo PR and the replay cache, so the demo runs with no installation and no API key:
+The image holds everything the project needs: Python 3.12 and the exact package versions from `uv.lock`, Semgrep 1.183.0 in its own environment, the pre-downloaded embedding model, the rule book and search index, the sample code, the demo PR and the recorded model answers. It runs in replay mode, so after the build it needs no API key, no Ollama and no network.
+
+Build it once (this step downloads packages and the embedding model):
 
 ```
 docker build -t docker-locker .
-docker run -it docker-locker demo
 ```
 
-(`-it` lets the container ask you questions at the gates.) Until then, follow [Setup](#setup-step-by-step).
+Then run any command by adding it after the image name:
+
+| Command | What it does |
+|---|---|
+| `docker run -it --rm docker-locker` | The demo (`-it` lets the gates ask you questions) |
+| `docker run -it --rm docker-locker demo --answers "a"` | The demo, approving the rule for you |
+| `docker run --rm docker-locker eval --compare` | The golden-set comparison table |
+| `docker run --rm docker-locker redteam` | The red-team suite with Haiku |
+| `docker run --rm -e LOCKER_BACKEND=openai -e LOCKER_BASE_URL=http://localhost:11434/v1 -e LOCKER_MODEL=qwen2.5:7b docker-locker redteam --only A1,A4` | The recorded Qwen attacks, including the ones that still get through |
+| `docker run --rm --entrypoint pytest docker-locker -q` | The test suite |
+
+**To call a real model** instead of the recordings, pass your settings in: `docker run -it --rm --env-file .env -e LOCKER_LLM_MODE=live docker-locker scan contoso-sample-C#-files`. For Ollama running on your computer, use `-e LOCKER_BASE_URL=http://host.docker.internal:11434/v1` (on Linux also add `--add-host=host.docker.internal:host-gateway`).
+
+With `--rm`, everything a run writes (tickets, logs, deployed rules) is discarded when it ends, so every run starts from the committed state.
 
 ---
 

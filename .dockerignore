@@ -1,0 +1,20 @@
+# Never in the image: secrets, local environments, run output
+.env
+.venv/
+.locker/
+logs/
+simulated_tickets/
+.git/
+.github/
+
+# Python and tool caches
+__pycache__/
+*.pyc
+.pytest_cache/
+*.egg-info/
+
+# Course documents (not needed to run anything)
+*.pdf
+*.docx
+*.pptx
+docker/
