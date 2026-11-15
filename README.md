@@ -10,6 +10,8 @@ Everything that can change something (deploying a rule, filing a ticket) sits be
 
 Presentation Link: https://youtu.be/GWna2cuZyFg
 
+Link to separate repository making this a portable version that you can implement in your own repository: https://github.com/hrashid13/Rulebook-Agents 
+
 ---
 
 ## Contents
